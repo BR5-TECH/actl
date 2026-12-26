@@ -178,6 +178,11 @@ impl Turn<'_, '_> {
         let kind = match state {
             "TASK_STATE_INPUT_REQUIRED" => QuestionKind::Input,
             "TASK_STATE_AUTH_REQUIRED" => QuestionKind::Auth,
+            // The reason of a failure is the detail of the end.
+            "TASK_STATE_FAILED" | "TASK_STATE_REJECTED" => {
+                self.last_text = Some(parts_text(message));
+                return;
+            }
             _ => return self.say(message),
         };
         self.question = Some(Event::Question {
@@ -222,7 +227,10 @@ impl Turn<'_, '_> {
         if let Some(question) = self.question.take().filter(|_| outcome == Outcome::NeedsInput) {
             self.control.emit(question);
         }
-        let reason = self.last_text.clone().filter(|_| outcome == Outcome::Failed);
+        let reason = self
+            .last_text
+            .clone()
+            .filter(|_| matches!(outcome, Outcome::Failed | Outcome::Refused));
         let detail = if self.is_message { "message".into() } else { state };
         self.control.emit(Event::ended(outcome, Some(reason.unwrap_or(detail))));
     }
