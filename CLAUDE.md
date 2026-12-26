@@ -30,6 +30,7 @@ This file gives rules for coding agents that work in this repository.
 - `actl` owns its wire layer. The official SDKs are test peers only, because an SDK hides or repairs the bad messages that this tool must show and send.
 - A difference between versions stays in the crate of its protocol.
 - Each conformance check has a fault of the mock that it must find. `crates/actl/tests/faults.rs` proves this for each check.
+- Text from the other side is read with `actl_core::json::read`, which has limits. `serde_json::from_*` is only for files of this repository and of the user.
 - Nothing waits for the keyboard. Each error has a stable code and, where it helps, a hint with the next step.
 - An agent gets no permission, file or terminal access without a flag of the user.
 - Tests wait for a state. They use no fixed sleep, and the system assigns each port.

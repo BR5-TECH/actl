@@ -187,7 +187,7 @@ impl Channel {
         if matches!(status.as_u16(), 401 | 403) {
             return Err(self.http.refused(status, &text));
         }
-        let body: Option<Value> = serde_json::from_str(&text).ok();
+        let body = actl_core::json::read(text.as_bytes()).ok();
         if self.binding == Binding::JsonRpc {
             return match body {
                 // The error of the protocol says more than the status.
@@ -240,7 +240,7 @@ impl Channel {
 }
 
 fn parse(text: &str) -> Result<Value> {
-    serde_json::from_str(text)
+    actl_core::json::read(text.as_bytes())
         .map_err(|e| Error::protocol("not_json", format!("an event is not JSON: {e}")))
 }
 

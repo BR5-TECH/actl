@@ -74,12 +74,12 @@ pub fn app(options: MockOptions) -> Router {
 async fn run(State(app): State<Arc<App>>, body: Bytes) -> Response {
     let fault = |id: &str| app.options.has_fault(id);
     let refuse = |why: String| (StatusCode::BAD_REQUEST, axum::Json(json!({ "error": why })));
-    let mut input: Value = match serde_json::from_slice(&body) {
+    let mut input: Value = match actl_core::json::read(&body) {
         Ok(input) => input,
         Err(_) if fault("takes-bad-json") => {
             json!({ "threadId": "none", "runId": "none", "messages": [] })
         }
-        Err(error) => return refuse(error.to_string()).into_response(),
+        Err(error) => return refuse(error).into_response(),
     };
     let version = version(&app.options, &input);
     let is_newer = input["protocolVersion"].as_str().is_some_and(|v| !ALL.contains(&v));

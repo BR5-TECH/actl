@@ -22,8 +22,9 @@ const PUSH_NOT_SUPPORTED: i64 = -32003;
 const UNSUPPORTED: i64 = -32004;
 const VERSION_NOT_SUPPORTED: i64 = -32009;
 
-/// The largest body that the mock reads.
-const MAX_BODY: usize = 16 * 1024 * 1024;
+/// The largest body that the mock reads. The other routes have the same limit,
+/// which is the default of axum.
+const MAX_BODY: usize = 2 * 1024 * 1024;
 
 pub fn app(agent: Arc<Agent>) -> Router {
     let bearer = agent.options.bearer.clone().filter(|_| !agent.has_fault("no-auth"));
@@ -103,7 +104,7 @@ async fn run(agent: &Arc<Agent>, op: Op, params: &Value) -> Result<Reply, Refusa
 
 async fn rpc(State(agent): State<Arc<Agent>>, headers: HeaderMap, body: Bytes) -> Response {
     let answer = |value: Value| axum::Json(value).into_response();
-    let Ok(value) = serde_json::from_slice::<Value>(&body) else {
+    let Ok(value) = actl_core::json::read(&body) else {
         let code = if agent.has_fault("wrong-parse-error") { INVALID_REQUEST } else { PARSE_ERROR };
         return answer(jsonrpc::error(&Value::Null, code, "Invalid JSON payload"));
     };
@@ -202,8 +203,10 @@ async fn rest(State(agent): State<Arc<Agent>>, request: Request) -> Response {
             }
         }
     } else {
-        let bytes = axum::body::to_bytes(body, MAX_BODY).await.unwrap_or_default();
-        match serde_json::from_slice(&bytes) {
+        let Ok(bytes) = axum::body::to_bytes(body, MAX_BODY).await else {
+            return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+        };
+        match actl_core::json::read(&bytes) {
             Ok(Value::Object(fields)) => params = fields,
             // An action on a task needs no body.
             _ if bytes.is_empty() => {}

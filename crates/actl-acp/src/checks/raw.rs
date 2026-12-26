@@ -73,7 +73,7 @@ impl<'a> Raw<'a> {
                 .await
                 .map_err(|_| Error::timeout("the agent did not answer in time"))?
                 .ok_or_else(Error::closed)??;
-            if let Ok(value) = serde_json::from_str(&text) {
+            if let Ok(value) = actl_core::json::read(text.as_bytes()) {
                 return Ok(value);
             }
         }

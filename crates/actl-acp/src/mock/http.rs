@@ -5,6 +5,7 @@ use std::convert::Infallible;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use actl_core::duplex::{Duplex, Outgoing};
+use actl_core::json;
 use actl_core::jsonrpc::{self, INVALID_REQUEST, PARSE_ERROR};
 use axum::Router;
 use axum::body::Bytes;
@@ -17,7 +18,7 @@ use axum::response::sse::{Event, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use futures_util::stream;
-use serde_json::{Value, json};
+use serde_json::Value;
 use tokio::sync::mpsc;
 use tokio::task::AbortHandle;
 
@@ -64,7 +65,7 @@ impl Streams {
 
     /// Puts a message of the engine on the correct stream.
     fn route(&mut self, text: String) {
-        let message: Value = serde_json::from_str(&text).unwrap_or_default();
+        let message = json::read(text.as_bytes()).unwrap_or_default();
         let key = match message["params"]["sessionId"].as_str() {
             Some(session) => session.to_owned(),
             None if message["method"].is_null() => {
@@ -205,7 +206,7 @@ async fn post(
         let body = jsonrpc::error(&Value::Null, code, text);
         (StatusCode::BAD_REQUEST, axum::Json(body)).into_response()
     };
-    let Ok(message) = serde_json::from_slice::<Value>(&body) else {
+    let Ok(message) = json::read(&body) else {
         return refuse(PARSE_ERROR, "Parse error");
     };
     if message.is_array() && !app.has_fault("batch") {
@@ -252,7 +253,7 @@ async fn initialize(app: &Arc<App>, message: Value) -> Response {
     let (Ok(()), Some(Ok(answer))) = (sent, ours.receive().await) else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
-    let answer: Value = serde_json::from_str(&answer).unwrap_or_default();
+    let answer = json::read(answer.as_bytes()).unwrap_or_default();
     let id = uuid::Uuid::new_v4().to_string();
     let cookie = format!("actl_mock={}", uuid::Uuid::new_v4());
     let Ok(to_engine) = ours.sender() else {
@@ -278,7 +279,7 @@ async fn initialize(app: &Arc<App>, message: Value) -> Response {
         owner.connections().remove(&own_id);
     });
     let headers = [(CONNECTION_ID, id), (SET_COOKIE.as_str(), format!("{cookie}; Path=/"))];
-    (StatusCode::OK, headers, axum::Json(json!(answer))).into_response()
+    (StatusCode::OK, headers, axum::Json(answer)).into_response()
 }
 
 async fn close(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {

@@ -7,6 +7,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 use actl_core::duplex::Duplex;
 use actl_core::http::{EVENT_STREAM, HttpClient, JSON};
+use actl_core::json;
 use actl_core::{BoxFuture, Error, Result, Target, Trace};
 use reqwest::Method;
 use reqwest::header::ACCEPT;
@@ -50,7 +51,7 @@ enum StreamEvent {
 /// True for an error of JSON-RPC that names its request. The status of HTTP says
 /// less than it.
 fn is_refusal(answer: &str) -> bool {
-    let answer: Value = serde_json::from_str(answer).unwrap_or_default();
+    let answer = json::read(answer.as_bytes()).unwrap_or_default();
     answer["error"]["code"].is_i64() && !answer["id"].is_null()
 }
 
@@ -168,7 +169,7 @@ impl Link {
     /// Finds the session of a message, opens the stream that it needs, and puts
     /// it in the queue.
     async fn prepare(&mut self, text: &str) -> Result<()> {
-        let body: Value = serde_json::from_str(text)
+        let body = json::read(text.as_bytes())
             .map_err(|_| Error::usage("not_json", "this transport sends only JSON"))?;
         let Some(connection) = self.connection.clone() else {
             return self.initialize(&body).await;
@@ -205,7 +206,7 @@ impl Link {
     /// Gives the client the error of a request that the server refused at once.
     fn refused(&mut self, answer: Option<String>) {
         if let Some(answer) = answer {
-            let message: Value = serde_json::from_str(&answer).unwrap_or_default();
+            let message = json::read(answer.as_bytes()).unwrap_or_default();
             self.open.remove(&message["id"].to_string());
             let _ = self.into.send(Ok(answer));
         }
@@ -246,7 +247,7 @@ impl Link {
                     let mine = self.open.values_mut().filter(|r| r.session == *session);
                     mine.for_each(|request| request.heard = true);
                 }
-                if let Ok(message) = serde_json::from_str::<Value>(&text) {
+                if let Ok(message) = json::read(text.as_bytes()) {
                     self.look(&message, session).await?;
                 }
                 let _ = self.into.send(Ok(text));

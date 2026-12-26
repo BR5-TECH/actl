@@ -38,7 +38,7 @@ impl<'a> Sender<'a> {
         }
         let mut events = self.http.events(response);
         while let Some(event) = self.context.limit(events.next()).await? {
-            let event: Value = serde_json::from_str(&event.data).unwrap_or_default();
+            let event = actl_core::json::read(event.data.as_bytes()).unwrap_or_default();
             match event["type"].as_str() {
                 Some("RUN_STARTED") => return Ok(event),
                 Some("RUN_ERROR") => {
