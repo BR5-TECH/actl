@@ -131,12 +131,14 @@ mod tests {
             "\"\u{1}\"",
         ];
         for text in texts {
-            let expected = serde_json::from_str::<Value>(text).ok();
-            assert_eq!(read(text.as_bytes()).ok(), expected, "{text:?}");
+            // The text of the value also shows the order of the fields.
+            let expected = serde_json::from_str::<Value>(text).ok().map(|v| v.to_string());
+            assert_eq!(read(text.as_bytes()).ok().map(|v| v.to_string()), expected, "{text:?}");
         }
         assert!(read(b"\"\xff\"").is_err());
         // The depth has a limit too, so a text cannot use the whole stack.
-        assert!(read("[".repeat(100_000).as_bytes()).is_err());
+        let deep = "[".repeat(100_000);
+        assert!(read(deep.as_bytes()).unwrap_err().contains("recursion limit"));
     }
 
     #[test]
@@ -149,5 +151,7 @@ mod tests {
             assert!(read(text.len(), 3).unwrap_err().contains("too many values"), "{text}");
             assert!(read(text.len() - 1, 4).unwrap_err().contains("bytes"), "{text}");
         }
+        let many = format!("[{}0]", "0,".repeat(MAX_VALUES));
+        assert!(read(many.as_bytes()).unwrap_err().contains("too many values"));
     }
 }
