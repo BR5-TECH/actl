@@ -21,10 +21,14 @@ pub async fn run(args: PromptArgs) -> Result<u8> {
     }
     let trace = setup::trace(&args.agent, &setup.target, args.format)?;
     let mut agent = connect(&setup, trace).await?;
-    let session = limit(setup.timeout, agent.open(setup.session.as_deref())).await?;
+    limit(setup.timeout, agent.open(setup.session.as_deref())).await?;
     let mut view = TextView::new(args.format);
+    let label = format!("{} {}", setup.protocol.title(), agent.version());
+    let mut shown = None;
     if args.format == Format::Text {
-        view.note(&format!("[session] {session} ({} {})", setup.protocol.title(), agent.version()));
+        shown = agent.session();
+        let id = shown.as_deref().map(|id| format!(" session {id}")).unwrap_or_default();
+        view.note(&format!("[{label}]{id}"));
     }
 
     let answers = setup.answers();
@@ -56,6 +60,13 @@ pub async fn run(args: PromptArgs) -> Result<u8> {
         }
     }
     let version = agent.version().to_owned();
+    let session = agent.session();
+    if args.format == Format::Text
+        && session != shown
+        && let Some(id) = &session
+    {
+        view.note(&format!("[session] {id}"));
+    }
     let _ = limit(setup.timeout, agent.close()).await;
 
     let code = match (&failure, turns.last()) {

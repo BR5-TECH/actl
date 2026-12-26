@@ -159,7 +159,7 @@ impl Agent for AcpAgent {
         &self.about
     }
 
-    async fn open(&mut self, session: Option<&str>) -> Result<String> {
+    async fn open(&mut self, session: Option<&str>) -> Result<()> {
         let (opened, id) = match session {
             Some(id) => {
                 let (method, params) = self.dialect.continue_session(&self.about, id, &self.cwd)?;
@@ -180,7 +180,11 @@ impl Agent for AcpAgent {
             let params = self.dialect.set_option(&id, &name, &value, &known);
             self.ask("session/set_config_option", &params).await?;
         }
-        Ok(id)
+        Ok(())
+    }
+
+    fn session(&self) -> Option<String> {
+        self.session.clone()
     }
 
     async fn prompt(&mut self, text: &str, control: &mut TurnControl<'_>) -> Result<()> {

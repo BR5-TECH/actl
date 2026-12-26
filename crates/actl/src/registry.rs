@@ -2,7 +2,7 @@
 
 use actl_core::{Error, Protocol, Result};
 
-pub static PROTOCOLS: &[&dyn Protocol] = &[&actl_acp::Acp];
+pub static PROTOCOLS: &[&dyn Protocol] = &[&actl_acp::Acp, &actl_a2a::A2a];
 
 pub fn find(id: &str) -> Result<&'static dyn Protocol> {
     PROTOCOLS.iter().copied().find(|p| p.id() == id).ok_or_else(|| {

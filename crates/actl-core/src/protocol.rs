@@ -86,6 +86,9 @@ pub struct ClientOptions {
     pub run_commands: bool,
     /// `jsonrpc` or `rest`, for a protocol with more than one HTTP binding.
     pub binding: Option<String>,
+    /// Other hosts that can get the credentials of the target, where the agent
+    /// names an address on another host.
+    pub trusted_hosts: Vec<String>,
     pub tools: Vec<FrontendTool>,
     /// Settings of the session, as `name=value`.
     pub settings: Vec<(String, String)>,
@@ -117,8 +120,12 @@ pub trait Agent: Send {
     /// What the agent says about itself: its card, or its capabilities.
     fn about(&self) -> &Value;
 
-    /// Opens a session, or continues `session`. Returns the id of the session.
-    async fn open(&mut self, session: Option<&str>) -> Result<String>;
+    /// Opens a session, or continues `session`.
+    async fn open(&mut self, session: Option<&str>) -> Result<()>;
+
+    /// The id to continue the session with. It is absent while the agent gave
+    /// none, which can be until the first turn.
+    fn session(&self) -> Option<String>;
 
     /// Sends one prompt and reads until the turn ends. The last event is
     /// [`Event::Ended`]. An error means that the turn has no end.

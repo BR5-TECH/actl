@@ -103,7 +103,7 @@ pub struct CheckResult {
 /// and not on one for each check.
 pub struct Probe {
     pub about: Value,
-    pub session: String,
+    pub session: Option<String>,
     pub report: TurnReport,
     /// Why the turn has no end, where it has none.
     pub error: Option<Error>,
@@ -182,7 +182,7 @@ impl<'a> CheckContext<'a> {
         let connect = self.protocol.connect(self.target, self.options, trace.clone());
         let mut agent = self.limit(connect).await?;
         let about = agent.about().clone();
-        let session = self.limit(agent.open(None)).await?;
+        self.limit(agent.open(None)).await?;
         let mut report = TurnReport::default();
         let mut error = None;
         if self.may_prompt {
@@ -194,7 +194,7 @@ impl<'a> CheckContext<'a> {
             report = made;
             error = result.err();
         }
-        // A check of the closing has its own connection.
+        let session = agent.session();
         let _ = self.limit(agent.close()).await;
         Ok(Probe { about, session, report, error, frames: trace.frames() })
     }

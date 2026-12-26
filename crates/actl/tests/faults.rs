@@ -93,8 +93,16 @@ async fn each_fault_is_found_by_its_checks_alone() {
                             let id = Some(fault.id);
                             let results =
                                 check(*protocol, version.id, transport, *binding, id).await;
-                            let mut expected = fault.fails.to_vec();
+                            // A rule of one binding has no meaning on the other one.
+                            let is_skipped = |id: &&str| {
+                                results.iter().any(|r| r.id == *id && r.status == Status::Skip)
+                            };
+                            let mut expected: Vec<_> =
+                                fault.fails.iter().copied().filter(|id| !is_skipped(id)).collect();
                             expected.sort_unstable();
+                            if expected.is_empty() && *binding != Some("rest") {
+                                return Some(format!("{}: its checks are skipped", fault.id));
+                            }
                             let found = failed(&results);
                             let place = format!(
                                 "{} {} {transport:?} {binding:?} {}",

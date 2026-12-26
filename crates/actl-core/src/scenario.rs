@@ -162,7 +162,7 @@ pub struct StepReport {
 pub struct ScenarioReport {
     pub name: String,
     pub version: String,
-    pub session: String,
+    pub session: Option<String>,
     pub passed: bool,
     pub steps: Vec<StepReport>,
 }
@@ -247,7 +247,7 @@ pub async fn run(
     default_timeout: Duration,
     on_step: &mut (dyn FnMut(&StepReport) + Send),
 ) -> Result<ScenarioReport> {
-    let session = agent.open(scenario.session.id.as_deref()).await?;
+    agent.open(scenario.session.id.as_deref()).await?;
     let answers = AnswerPolicy::new(scenario.permission_mode());
     let mut steps = Vec::new();
     for (index, step) in scenario.steps.iter().enumerate() {
@@ -316,7 +316,8 @@ pub async fn run(
     }
     let passed = steps.iter().all(|s| s.failures.is_empty());
     let name = scenario.name.clone().unwrap_or_else(|| "scenario".into());
-    Ok(ScenarioReport { name, version: agent.version().to_owned(), session, passed, steps })
+    let (version, session) = (agent.version().to_owned(), agent.session());
+    Ok(ScenarioReport { name, version, session, passed, steps })
 }
 
 fn failures(step: &ScenarioStep, report: &StepReport, messages: &[Value]) -> Vec<String> {

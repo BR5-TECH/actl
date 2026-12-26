@@ -139,6 +139,9 @@ pub struct AgentArgs {
     /// The HTTP binding of A2A: jsonrpc or rest
     #[arg(long)]
     pub binding: Option<String>,
+    /// Another host that can get the token, where the card of an A2A agent names it
+    #[arg(long, value_name = "HOST")]
+    pub trust_host: Vec<String>,
     /// The folder of the session
     #[arg(long, value_name = "FOLDER")]
     pub cwd: Option<PathBuf>,

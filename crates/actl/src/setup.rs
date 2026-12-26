@@ -148,6 +148,7 @@ pub fn build(
         read_files: allows(Allow::Read, session.allow.read),
         write_files: allows(Allow::Write, session.allow.write),
         run_commands: allows(Allow::Commands, session.allow.commands),
+        trusted_hosts: agent.trust_host.clone(),
         binding: agent.binding.clone().or_else(|| session.binding.clone()),
         tools,
         settings,
