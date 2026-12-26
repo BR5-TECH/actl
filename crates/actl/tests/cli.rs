@@ -230,6 +230,50 @@ fn a_failed_scenario_shows_the_step_in_each_format() {
     assert!(xml.contains("tests=\"2\" failures=\"1\""), "{xml}");
 }
 
+/// A flag is stronger than the file, above all for the folder of the agent.
+#[test]
+fn a_flag_is_stronger_than_the_test_file() {
+    let folder = folder();
+    std::fs::create_dir(folder.path().join("box")).unwrap();
+    let scenario = "protocol = 'acp'\n[session]\ncwd = '.'\nsettings = { style = 'loud' }\n\
+                    [[step]]\nprompt = 'ask'\nexpect = [{ text_contains = 'You chose yes' }]\n\
+                    [[step]]\ncall = { method = 'session/list' }\n\
+                    expect = [{ result = { at = '/sessions/0/cwd', equals = 'CWD' } }]\n";
+    let cwd = std::fs::canonicalize(folder.path()).unwrap().join("box");
+    let scenario = scenario.replace("CWD", &cwd.to_string_lossy());
+    std::fs::write(folder.path().join("s.toml"), scenario).unwrap();
+    let cwd = cwd.to_string_lossy();
+    let args = ["test", "s.toml", "--cwd", &cwd, "--set", "style=plain", "--allow", "permissions"];
+    expect(folder.path(), 0, &with_stdio(&args));
+}
+
+#[test]
+fn a_mistake_in_one_file_keeps_the_results_of_the_others() {
+    let folder = folder();
+    let good = format!(
+        "protocol = 'acp'\n[target]\ncommand = [{ACTL:?}, 'mock', 'acp', '--stdio']\n\
+                        [[step]]\nprompt = 'hello'\n"
+    );
+    std::fs::write(folder.path().join("good.toml"), good).unwrap();
+    std::fs::write(folder.path().join("bad.toml"), "protocol = 'acp'\n[[step]]\nprompt = 'x'\n")
+        .unwrap();
+    let out = expect(folder.path(), 2, &["test", "good.toml", "bad.toml"]);
+    assert!(
+        out.contains("PASS good") && out.contains("FAIL bad") && out.contains("no_target"),
+        "{out}"
+    );
+}
+
+/// The card of an old agent selects the rules that apply to it.
+#[test]
+fn a_check_uses_the_version_of_the_agent() {
+    let folder = folder();
+    let mock = Mock::start(&["a2a", "--protocol-version", "0.3"]);
+    let args = ["check", "a2a", "--url", mock.url("http"), "--format", "json"];
+    let out: Value = serde_json::from_str(&expect(folder.path(), 0, &args)).unwrap();
+    assert_eq!(out["version"], "0.3");
+}
+
 /// The bridge gives a stdio client an agent that is on the network.
 #[test]
 fn a_bridge_joins_stdio_to_each_remote_transport() {

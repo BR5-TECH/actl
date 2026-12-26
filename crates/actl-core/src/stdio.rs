@@ -17,9 +17,6 @@ use crate::trace::{Direction, Trace};
 /// The longest message that the reader holds.
 const MAX_LINE: usize = 64 * 1024 * 1024;
 
-/// How long a bridge waits for the last answers after its client closed.
-const LAST_ANSWERS: Duration = Duration::from_secs(10);
-
 /// Starts the command of the target and talks to it. The process ends with the
 /// connection.
 pub fn spawn(target: &Target, trace: Trace) -> Result<Duplex> {
@@ -149,8 +146,8 @@ async fn read_line(
 
 /// Joins a local client with a remote agent until one of them ends. A client
 /// can close its side right after its last request, so the answers to its open
-/// requests still go through.
-pub async fn join(mut client: Duplex, mut agent: Duplex) -> Result<()> {
+/// requests still go through, for as long as `limit`.
+pub async fn join(mut client: Duplex, mut agent: Duplex, limit: Duration) -> Result<()> {
     let mut open: HashSet<String> = HashSet::new();
     let mut is_client_open = true;
     let mut deadline = None;
@@ -178,7 +175,7 @@ pub async fn join(mut client: Duplex, mut agent: Duplex) -> Result<()> {
                 Some(Err(error)) => break Err(error),
                 None => {
                     is_client_open = false;
-                    deadline = Some(tokio::time::Instant::now() + LAST_ANSWERS);
+                    deadline = Some(tokio::time::Instant::now() + limit);
                 }
             },
             message = agent.receive() => match message {
@@ -194,7 +191,10 @@ pub async fn join(mut client: Duplex, mut agent: Duplex) -> Result<()> {
                 Some(Err(error)) => break Err(error),
                 None => break Ok(()),
             },
-            () = late => break Ok(()),
+            () = late => break Err(Error::timeout(format!(
+                "the client closed, and {} requests got no answer in {limit:.0?}",
+                open.len()
+            ))),
         }
     };
     client.close().await;

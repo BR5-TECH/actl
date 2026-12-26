@@ -72,6 +72,14 @@ impl Protocol for Acp {
         Ok(Box::new(client::AcpAgent::start(link, version, options).await?))
     }
 
+    async fn version_for(
+        &self,
+        target: &Target,
+        options: &ClientOptions,
+    ) -> Result<&'static VersionInfo> {
+        select_version(self, options.version.as_deref(), target.transport()?)
+    }
+
     fn checks(&self) -> Vec<Check> {
         checks::all()
     }

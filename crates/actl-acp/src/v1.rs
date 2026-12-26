@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use actl_core::{ClientOptions, Error, Event, Result};
+use actl_core::{ClientOptions, Error, Event, Outcome, Result};
 use serde_json::{Value, json};
 
 use crate::dialect::{self, Dialect, PromptAnswer, TurnState, block_text, text};
@@ -66,7 +66,12 @@ impl Dialect for V1 {
     }
 
     fn prompt_answer(&self, result: &Value) -> PromptAnswer {
-        let (outcome, detail) = dialect::stop_reason(result["stopReason"].as_str());
+        let reason = result["stopReason"].as_str();
+        if reason.is_none() {
+            let why = "the answer to the prompt has no stop reason".to_owned();
+            return PromptAnswer::Ended(Outcome::Failed, Some(why));
+        }
+        let (outcome, detail) = dialect::stop_reason(reason);
         PromptAnswer::Ended(outcome, detail)
     }
 

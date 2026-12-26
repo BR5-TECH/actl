@@ -50,8 +50,16 @@ async fn on_post(
         let answer = response(&body["id"], json!({}));
         return ([(CONNECTION_ID, "c")], axum::Json(answer)).into_response();
     }
-    server.seen.send(Seen::Post { session: session_of(&headers), body }).unwrap();
+    let seen = Seen::Post { session: session_of(&headers), body: body.clone() };
+    server.seen.send(seen).unwrap();
     server.posts.acquire().await.unwrap().forget();
+    if body["method"] == "refused" {
+        let answer = actl_core::jsonrpc::error(&body["id"], -32601, "no");
+        return (StatusCode::BAD_REQUEST, axum::Json(answer)).into_response();
+    }
+    if body["method"] == "broken" {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
     StatusCode::ACCEPTED.into_response()
 }
 
@@ -215,4 +223,14 @@ async fn a_slow_post_does_not_hold_the_messages_of_the_agent() {
     f.post().await;
     f.say(SESSION, json!({ "jsonrpc": "2.0", "method": "session/update" }));
     assert_eq!(f.receive().await["method"], "session/update");
+}
+
+/// A server can answer a request with an error status and an error of JSON-RPC.
+#[tokio::test]
+async fn an_error_in_the_answer_of_a_post_reaches_the_client() {
+    let mut f = Fixture::open(MANY).await;
+    f.ask(3, "refused", json!({}));
+    assert_eq!(f.receive().await["error"]["code"], -32601);
+    f.ask(4, "broken", json!({}));
+    assert_eq!(f.link.receive().await.unwrap().unwrap_err().code, "http_status");
 }

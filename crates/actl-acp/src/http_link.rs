@@ -47,6 +47,13 @@ enum StreamEvent {
     Ended { stream: u64, session: Option<String>, error: Option<Error> },
 }
 
+/// True for an error of JSON-RPC that names its request. The status of HTTP says
+/// less than it.
+fn is_refusal(answer: &str) -> bool {
+    let answer: Value = serde_json::from_str(answer).unwrap_or_default();
+    answer["error"]["code"].is_i64() && !answer["id"].is_null()
+}
+
 struct Request {
     session: String,
     closes: bool,
@@ -95,7 +102,7 @@ impl Link {
     ) {
         // One POST at a time keeps the messages in order. The streams are read
         // while it runs, so a slow answer does not hold what the agent sends.
-        let mut posting: Option<BoxFuture<'static, Result<()>>> = None;
+        let mut posting: Option<BoxFuture<'static, Result<Option<String>>>> = None;
         let mut is_open = true;
         loop {
             if posting.is_none() {
@@ -110,7 +117,7 @@ impl Link {
             let done = tokio::select! {
                 result = current => {
                     posting = None;
-                    result
+                    result.map(|answer| self.refused(answer))
                 }
                 text = out.recv(), if is_open => match text {
                     Some(text) => self.prepare(&text).await,
@@ -135,7 +142,9 @@ impl Link {
         }
     }
 
-    fn post(&self, message: Outgoing) -> BoxFuture<'static, Result<()>> {
+    /// Sends a message. Returns the answer where the server gives one at once,
+    /// which it does for a request that it refuses.
+    fn post(&self, message: Outgoing) -> BoxFuture<'static, Result<Option<String>>> {
         let (http, url) = (self.http.clone(), self.url.clone());
         Box::pin(async move {
             let mut headers = vec![(CONNECTION_ID, message.connection.as_str())];
@@ -145,7 +154,10 @@ impl Link {
             let response = http.post(&url, &message.body, JSON, &headers).await?;
             let status = response.status();
             let answer = http.text(response).await?;
-            if status.is_success() { Ok(()) } else { Err(http.refused(status, &answer)) }
+            if status.is_success() {
+                return Ok(None);
+            }
+            if is_refusal(&answer) { Ok(Some(answer)) } else { Err(http.refused(status, &answer)) }
         })
     }
 
@@ -185,6 +197,15 @@ impl Link {
         Ok(())
     }
 
+    /// Gives the client the error of a request that the server refused at once.
+    fn refused(&mut self, answer: Option<String>) {
+        if let Some(answer) = answer {
+            let message: Value = serde_json::from_str(&answer).unwrap_or_default();
+            self.open.remove(&message["id"].to_string());
+            let _ = self.into.send(Ok(answer));
+        }
+    }
+
     /// The first POST. Its answer holds the result and the id of the connection.
     async fn initialize(&mut self, body: &Value) -> Result<()> {
         let response = self.http.post(&self.url, body, JSON, &[]).await?;
@@ -192,11 +213,11 @@ impl Link {
         let id = response.headers().get(CONNECTION_ID).and_then(|v| v.to_str().ok());
         let id = id.map(str::to_owned);
         let answer = self.http.text(response).await?;
-        if !status.is_success() {
+        let is_refusal = is_refusal(&answer);
+        if !status.is_success() && !is_refusal {
             return Err(self.http.refused(status, &answer));
         }
-        let refused = serde_json::from_str::<Value>(&answer).is_ok_and(|a| a["error"].is_object());
-        if !refused {
+        if !is_refusal {
             self.connection = Some(id.ok_or_else(|| {
                 Error::protocol(
                     "no_connection_id",

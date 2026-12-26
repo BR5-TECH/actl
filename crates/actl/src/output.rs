@@ -18,6 +18,7 @@ pub const JSON_VERSION: u32 = 1;
 const SHORT: usize = 400;
 
 pub const FAILED: u8 = 1;
+pub const WRONG_USE: u8 = 2;
 pub const TIMEOUT: u8 = 3;
 pub const NOT_AS_EXPECTED: u8 = 4;
 pub const DENIED: u8 = 5;
@@ -25,18 +26,17 @@ pub const INTERRUPTED: u8 = 130;
 
 pub fn exit_code(error: &Error) -> u8 {
     match error.kind {
-        Kind::Usage => 2,
+        Kind::Usage => WRONG_USE,
         Kind::Timeout => TIMEOUT,
         Kind::Agent | Kind::Protocol | Kind::Transport => FAILED,
     }
 }
 
-/// Prints without a panic where the reader closed the pipe.
+/// Prints a text. Where the reader closed the pipe, the command still ends with
+/// its own exit code.
 pub fn print(text: &str) {
     let mut out = std::io::stdout().lock();
-    if out.write_all(text.as_bytes()).and_then(|()| out.flush()).is_err() {
-        std::process::exit(0);
-    }
+    let _ = out.write_all(text.as_bytes()).and_then(|()| out.flush());
 }
 
 pub fn line(text: &str) {

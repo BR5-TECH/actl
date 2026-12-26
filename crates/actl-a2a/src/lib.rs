@@ -61,6 +61,21 @@ impl Protocol for A2a {
         Ok(Box::new(client::A2aAgent::connect(target, options, version.id, trace).await?))
     }
 
+    /// The card lists the versions of the agent.
+    async fn version_for(
+        &self,
+        target: &Target,
+        options: &ClientOptions,
+    ) -> Result<&'static VersionInfo> {
+        let mut version = options.version.clone();
+        if version.is_none() {
+            target.transport()?;
+            let agent = self.connect(target, options, Trace::default()).await?;
+            version = Some(agent.version().to_owned());
+        }
+        select_version(self, version.as_deref(), target.transport()?)
+    }
+
     fn checks(&self) -> Vec<Check> {
         checks::all()
     }

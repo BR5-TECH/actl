@@ -19,6 +19,9 @@ use tokio_util::sync::CancellationToken;
 /// The output that a terminal keeps where the agent gives no limit.
 const OUTPUT_LIMIT: usize = 1024 * 1024;
 
+/// The largest file that an agent can read.
+const MAX_FILE: u64 = 16 * 1024 * 1024;
+
 /// How long the output of a command can come after its end.
 const LAST_OUTPUT: Duration = Duration::from_millis(500);
 
@@ -163,6 +166,11 @@ impl Host {
 
     fn read_file(&self, params: &Value) -> Answer {
         let path = self.inside(&params["path"])?;
+        // A pipe would block for ever, and a huge file would fill the memory.
+        let about = path.metadata().map_err(|e| (INTERNAL_ERROR, e.to_string()))?;
+        if !about.is_file() || about.len() > MAX_FILE {
+            return Err((INVALID_PARAMS, "the path is no file, or the file is too large".into()));
+        }
         let text = std::fs::read_to_string(path).map_err(|e| (INTERNAL_ERROR, e.to_string()))?;
         let number = |name: &str| params[name].as_u64().and_then(|n| usize::try_from(n).ok());
         let skip = number("line").map_or(0, |line| line.saturating_sub(1));

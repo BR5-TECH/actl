@@ -93,7 +93,9 @@ A step has either `prompt` or `call`.
 | `error = "timeout"` | The step fails with this error code. |
 | `within = "5s"` | The step was this fast. |
 
-Without `equals`, the value must only exist. A turn that fails is a failure of the step, unless the step expects it.
+Without `equals`, the value must only exist. A turn that fails, is refused or reaches a limit is a failure of the step, unless the step expects that outcome.
+
+A flag of the command line is stronger than the file, and the file is stronger than a profile.
 
 ## Good tests of a model
 

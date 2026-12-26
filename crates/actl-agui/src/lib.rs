@@ -69,6 +69,14 @@ impl Protocol for AgUi {
         Ok(Box::new(client::AgUiAgent::new(target, options, version.id, trace)?))
     }
 
+    async fn version_for(
+        &self,
+        target: &Target,
+        options: &ClientOptions,
+    ) -> Result<&'static VersionInfo> {
+        select_version(self, options.version.as_deref(), target.transport()?)
+    }
+
     fn checks(&self) -> Vec<Check> {
         checks::all()
     }

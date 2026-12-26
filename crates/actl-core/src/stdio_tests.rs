@@ -97,11 +97,21 @@ async fn a_bridge_gives_the_last_answers_to_a_client_that_closed() {
     let (mut agent_end, agent) = Duplex::pair();
     client_end.send(r#"{"jsonrpc":"2.0","id":1,"method":"m"}"#.into()).unwrap();
     client_end.close().await;
-    let bridge = tokio::spawn(join(client, agent));
+    let bridge = tokio::spawn(join(client, agent, std::time::Duration::from_secs(60)));
     assert!(agent_end.receive().await.is_some());
     agent_end.send(r#"{"jsonrpc":"2.0","id":1,"result":1}"#.into()).unwrap();
     assert!(client_end.receive().await.is_some());
     bridge.await.unwrap().unwrap();
     // The answer was the last open one, so the bridge closed the agent too.
     assert!(agent_end.receive().await.is_none());
+}
+
+#[tokio::test]
+async fn a_bridge_says_when_answers_are_missing() {
+    let (client, mut client_end) = Duplex::pair();
+    let (_agent_end, agent) = Duplex::pair();
+    client_end.send(r#"{"jsonrpc":"2.0","id":1,"method":"m"}"#.into()).unwrap();
+    client_end.close().await;
+    let result = join(client, agent, std::time::Duration::from_millis(1)).await;
+    assert_eq!(result.unwrap_err().code, "timeout");
 }

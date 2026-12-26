@@ -190,6 +190,14 @@ pub trait Protocol: Send + Sync {
         trace: Trace,
     ) -> Result<Box<dyn Agent>>;
 
+    /// The version that a connection would use. A protocol where the agent
+    /// publishes its versions asks the agent, where the user names none.
+    async fn version_for(
+        &self,
+        target: &Target,
+        options: &ClientOptions,
+    ) -> Result<&'static VersionInfo>;
+
     fn checks(&self) -> Vec<Check>;
     fn faults(&self) -> &'static [Fault];
 

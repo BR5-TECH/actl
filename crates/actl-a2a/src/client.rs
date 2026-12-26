@@ -209,9 +209,11 @@ impl Turn<'_, '_> {
     }
 
     fn say(&mut self, message: &Value) {
-        let id = message["messageId"].as_str().unwrap_or_default().to_owned();
         let text = parts_text(message);
         self.last_text = Some(text.clone());
+        // Two messages with no id are still two messages.
+        let id = message["messageId"].as_str().filter(|id| !id.is_empty());
+        let id = id.map_or_else(|| format!("#{}", self.shown.len()), str::to_owned);
         if !text.is_empty() && self.shown.insert(id.clone()) {
             self.control.emit(Event::Text { id, delta: text });
         }

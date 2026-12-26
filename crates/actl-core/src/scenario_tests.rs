@@ -90,11 +90,23 @@ fn an_error_or_a_failed_turn_never_passes_in_silence() {
     assert_eq!(failures(&step("{ error = 'timeout' }"), &failed, &[]).len(), 1);
     assert_eq!(failures(&step("{ error = 'timeout' }"), &report(), &[]).len(), 1);
 
-    let mut failed = report();
-    let end = Event::ended(Outcome::Failed, Some("no model".into()));
-    failed.turn.as_mut().unwrap().add(&end);
-    assert_eq!(failures(&step(""), &failed, &[]), ["the turn failed: no model"]);
-    assert!(failures(&step("{ outcome = 'failed' }"), &failed, &[]).is_empty());
+    for (outcome, passes) in [
+        (Outcome::Completed, true),
+        (Outcome::NeedsInput, true),
+        (Outcome::Failed, false),
+        (Outcome::Refused, false),
+        (Outcome::Limit, false),
+        (Outcome::Cancelled, false),
+    ] {
+        let mut ended = report();
+        let end = Event::ended(outcome, Some("why".into()));
+        ended.turn.as_mut().unwrap().add(&end);
+        let expected =
+            if passes { vec![] } else { vec![format!("the turn is {}: why", outcome.as_str())] };
+        assert_eq!(failures(&step(""), &ended, &[]), expected);
+        let asked = format!("{{ outcome = '{}' }}", outcome.as_str());
+        assert!(failures(&step(&asked), &ended, &[]).is_empty(), "{asked}");
+    }
 }
 
 #[test]

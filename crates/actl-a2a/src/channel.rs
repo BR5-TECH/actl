@@ -182,6 +182,11 @@ impl Channel {
         if !status.is_success() {
             text = self.http.trace.mask(&text);
         }
+        // A refused token can come with an error of JSON-RPC too. The status is
+        // what tells a client to sign in.
+        if matches!(status.as_u16(), 401 | 403) {
+            return Err(self.http.refused(status, &text));
+        }
         let body: Option<Value> = serde_json::from_str(&text).ok();
         if self.binding == Binding::JsonRpc {
             return match body {

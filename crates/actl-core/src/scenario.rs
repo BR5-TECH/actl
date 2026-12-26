@@ -12,7 +12,7 @@ use crate::answer::{AnswerPolicy, PermissionMode};
 use crate::config::{TargetConfig, duration};
 use crate::error::{Error, Result};
 use crate::event::{Event, Outcome, ToolStatus};
-use crate::protocol::{Agent, ClientOptions, FrontendTool};
+use crate::protocol::{Agent, FrontendTool};
 use crate::report::{TurnReport, run_turn};
 use crate::trace::Trace;
 
@@ -212,44 +212,21 @@ impl Scenario {
         }
         Ok(scenario)
     }
-
-    /// The options of the client that the file sets.
-    pub fn apply(&self, options: &mut ClientOptions, base: &Path) {
-        let session = &self.session;
-        if options.version.is_none() {
-            options.version.clone_from(&self.protocol_version);
-        }
-        if let Some(cwd) = &session.cwd {
-            options.cwd = base.join(cwd);
-        }
-        if session.binding.is_some() {
-            options.binding.clone_from(&session.binding);
-        }
-        options.read_files |= session.allow.read;
-        options.write_files |= session.allow.write;
-        options.run_commands |= session.allow.commands;
-        options.settings.extend(session.settings.clone());
-        options.tools.extend(session.tools.clone());
-        if session.state.is_some() {
-            options.state.clone_from(&session.state);
-        }
-    }
-
-    pub fn permission_mode(&self) -> PermissionMode {
-        if self.session.allow.permissions { PermissionMode::Allow } else { PermissionMode::Deny }
-    }
 }
 
-/// Runs each step. A step that ends the connection ends the scenario.
+/// Runs each step in `session`, or in a new one. A step that ends the connection
+/// ends the scenario.
 pub async fn run(
     scenario: &Scenario,
+    session: Option<&str>,
+    permissions: PermissionMode,
     agent: &mut dyn Agent,
     trace: &Trace,
     default_timeout: Duration,
     on_step: &mut (dyn FnMut(&StepReport) + Send),
 ) -> Result<ScenarioReport> {
-    agent.open(scenario.session.id.as_deref()).await?;
-    let answers = AnswerPolicy::new(scenario.permission_mode());
+    agent.open(session).await?;
+    let answers = AnswerPolicy::new(permissions);
     let mut steps = Vec::new();
     for (index, step) in scenario.steps.iter().enumerate() {
         let timeout = step.timeout.or(scenario.timeout).unwrap_or(default_timeout);
@@ -330,12 +307,23 @@ fn failures(step: &ScenarioStep, report: &StepReport, messages: &[Value]) -> Vec
     {
         found.insert(0, format!("{} [{}]", error.message, error.code));
     }
-    // A turn that failed must not pass because the file forgot to ask.
+    // A turn that went wrong must not pass because the file forgot to ask. A
+    // cancel is an expected end only where the step asks for one.
     let wants_outcome = step.expect.iter().any(|e| matches!(e, Expect::Outcome(_)));
-    let ended = report.turn.as_ref().and_then(|t| t.outcome);
-    if !wants_outcome && !wants_error && ended == Some(Outcome::Failed) {
-        let detail = report.turn.as_ref().and_then(|t| t.detail.clone()).unwrap_or_default();
-        found.push(format!("the turn failed: {detail}"));
+    if !wants_outcome
+        && !wants_error
+        && let Some(turn) = &report.turn
+        && let Some(outcome) = turn.outcome
+    {
+        let is_good = match outcome {
+            Outcome::Completed | Outcome::NeedsInput => true,
+            Outcome::Cancelled => step.cancel_on.is_some(),
+            Outcome::Failed | Outcome::Refused | Outcome::Limit => false,
+        };
+        if !is_good {
+            let detail = turn.detail.as_deref().unwrap_or("no reason");
+            found.push(format!("the turn is {}: {detail}", outcome.as_str()));
+        }
     }
     found
 }

@@ -21,6 +21,6 @@ pub async fn run(args: BridgeArgs) -> Result<u8> {
     }
     let trace = setup::trace(&args.agent, &setup.target, Format::Text)?;
     let remote = actl_acp::open_link(&setup.target, trace).await?;
-    actl_core::stdio::join(actl_core::stdio::own_streams(), remote).await?;
+    actl_core::stdio::join(actl_core::stdio::own_streams(), remote, setup.timeout).await?;
     Ok(0)
 }

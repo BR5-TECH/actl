@@ -1,19 +1,20 @@
 use actl_core::check::{Selection, run_checks};
-use actl_core::protocol::select_version;
 use actl_core::{CheckContext, CheckResult, Level, Result, Status};
 use serde_json::json;
 
-use super::no_more;
+use super::{limit, no_more};
 use crate::args::{CheckArgs, Format, LevelArg, ReportFormat};
 use crate::junit::{self, Case, CaseResult};
 use crate::output::{self, short};
 use crate::setup;
 
 pub async fn run(args: CheckArgs) -> Result<u8> {
-    let (setup, rest) = setup::from_words(&args.words, &args.agent, &args.command)?;
+    let (mut setup, rest) = setup::from_words(&args.words, &args.agent, &args.command)?;
     no_more(rest)?;
     let transport = setup.target.transport()?;
-    let version = select_version(setup.protocol, setup.options.version.as_deref(), transport)?;
+    let version = setup.protocol.version_for(&setup.target, &setup.options);
+    let version = limit(setup.timeout, version).await?;
+    setup.options.version = Some(version.id.to_owned());
     let context = CheckContext::new(
         setup.protocol,
         &setup.target,

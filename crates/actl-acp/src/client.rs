@@ -49,7 +49,12 @@ impl AcpAgent {
             version: version.id,
             about: Value::Null,
             session: None,
-            host: Host::new(cwd.clone(), options),
+            host: if version.id == "1" {
+                Host::new(cwd.clone(), options)
+            } else {
+                // Only version 1 has these services.
+                Host::new(cwd.clone(), &ClientOptions::default())
+            },
             cwd,
             settings: options.settings.clone(),
         };

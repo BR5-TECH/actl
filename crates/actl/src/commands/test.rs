@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use actl_core::scenario::{self, Scenario, ScenarioReport, StepReport};
+use actl_core::scenario::{self, Allow, Scenario, ScenarioReport, SessionConfig, StepReport};
 use actl_core::{Error, Result};
 use serde::Serialize;
 
@@ -36,12 +36,15 @@ pub async fn run(args: TestArgs) -> Result<u8> {
         .map(|path| Scenario::load(path).map(|s| (path.as_path(), s)))
         .collect::<Result<Vec<_>>>()?;
     let mut ran = Vec::new();
+    let mut is_wrong_use = false;
     for (path, scenario) in &scenarios {
         let name = scenario.name.clone().unwrap_or_default();
         let result = match run_one(path, scenario, &args).await {
-            // A mistake of the user is no failure of the agent.
-            Err(error) if output::exit_code(&error) == 2 => return Err(error),
-            Err(error) => Ran::Stopped { name, passed: false, error },
+            Err(error) => {
+                // A mistake of the user is no failure of the agent.
+                is_wrong_use |= output::exit_code(&error) == output::WRONG_USE;
+                Ran::Stopped { name, passed: false, error }
+            }
             Ok(report) => Ran::Report(report),
         };
         if args.format == ReportFormat::Text {
@@ -58,32 +61,87 @@ pub async fn run(args: TestArgs) -> Result<u8> {
         })),
         ReportFormat::Junit => output::print(&junit::render("actl test", &cases(&ran))),
     }
-    Ok(if passed == ran.len() { 0 } else { output::NOT_AS_EXPECTED })
+    Ok(match passed == ran.len() {
+        true => 0,
+        false if is_wrong_use => output::WRONG_USE,
+        false => output::NOT_AS_EXPECTED,
+    })
 }
 
 async fn run_one(path: &Path, scenario: &Scenario, args: &TestArgs) -> Result<ScenarioReport> {
-    let base = path.parent().unwrap_or(Path::new("."));
+    let here = path.parent().unwrap_or(Path::new("."));
+    let config = args.agent.config.parent().unwrap_or(Path::new("."));
     let mut profile = match &args.on {
         Some(word) => setup::split_words(std::slice::from_ref(word), &args.agent)?.0,
         None => Profile::default(),
     };
+    // The version of the file has no meaning for another protocol.
+    let is_same = profile.protocol.is_none()
+        || scenario.protocol.is_none()
+        || profile.protocol == scenario.protocol;
+    if profile.protocol_version.is_none() && is_same {
+        profile.protocol_version.clone_from(&scenario.protocol_version);
+    }
     if profile.protocol.is_none() {
         profile.protocol.clone_from(&scenario.protocol);
     }
+    profile.session = join(&profile.session, config, &scenario.session, here)?;
     let base = if profile.target.is_empty() {
         profile.target = scenario.target.clone();
-        base
+        here
     } else {
-        args.agent.config.parent().unwrap_or(Path::new("."))
+        config
     };
-    let mut setup = setup::build(&profile, &args.agent, &args.command, base)?;
-    scenario.apply(&mut setup.options, path.parent().unwrap_or(Path::new(".")));
+    let setup = setup::build(&profile, &args.agent, &args.command, base)?;
     let trace = setup::trace(&args.agent, &setup.target, Format::Text)?;
     let mut agent = connect(&setup, trace.clone()).await?;
-    let result =
-        scenario::run(scenario, &mut *agent, &trace, setup.timeout, &mut |_: &StepReport| {}).await;
+    let result = scenario::run(
+        scenario,
+        setup.session.as_deref(),
+        setup.permissions,
+        &mut *agent,
+        &trace,
+        setup.timeout,
+        &mut |_: &StepReport| {},
+    )
+    .await;
     let _ = limit(setup.timeout, agent.close()).await;
     result
+}
+
+/// The session of a profile with the changes of a test file. Each folder starts
+/// at the file that names it.
+fn join(
+    profile: &SessionConfig,
+    config: &Path,
+    file: &SessionConfig,
+    here: &Path,
+) -> Result<SessionConfig> {
+    let full = |base: &Path, cwd: &Option<String>| -> Result<Option<String>> {
+        let Some(cwd) = cwd else { return Ok(None) };
+        let path = std::path::absolute(base.join(cwd))
+            .map_err(|e| Error::usage("bad_cwd", format!("`{cwd}` is not a folder: {e}")))?;
+        Ok(Some(path.to_string_lossy().into_owned()))
+    };
+    let mut settings = profile.settings.clone();
+    settings.extend(file.settings.clone());
+    let mut tools = profile.tools.clone();
+    tools.extend(file.tools.clone());
+    let (old, new) = (profile.allow, file.allow);
+    Ok(SessionConfig {
+        id: file.id.clone().or_else(|| profile.id.clone()),
+        cwd: full(here, &file.cwd)?.or(full(config, &profile.cwd)?),
+        binding: file.binding.clone().or_else(|| profile.binding.clone()),
+        allow: Allow {
+            permissions: old.permissions || new.permissions,
+            read: old.read || new.read,
+            write: old.write || new.write,
+            commands: old.commands || new.commands,
+        },
+        settings,
+        tools,
+        state: file.state.clone().or_else(|| profile.state.clone()),
+    })
 }
 
 fn show(ran: &Ran) {
@@ -91,6 +149,9 @@ fn show(ran: &Ran) {
         Ran::Stopped { name, error, .. } => {
             output::line(&format!("FAIL {name}"));
             output::line(&format!("  {} [{}]", error.message, error.code));
+            if let Some(hint) = &error.hint {
+                output::line(&format!("  hint: {hint}"));
+            }
         }
         Ran::Report(report) => {
             let word = if report.passed { "PASS" } else { "FAIL" };
