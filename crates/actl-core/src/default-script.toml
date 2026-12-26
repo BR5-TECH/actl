@@ -1,0 +1,59 @@
+# The mock agent uses this script when the user gives none. The first word of a
+# prompt selects a turn, so a client can reach each kind of event.
+
+[[turn]]
+when = "(?i)^think"
+do = [{ think = "First I think." }, { say = "Then I answer." }]
+
+[[turn]]
+when = "(?i)^tool"
+do = [
+  { tool = { name = "search", input = { query = "actl" }, output = "3 results" } },
+  { say = "I found 3 results." },
+]
+
+[[turn]]
+when = "(?i)^broken"
+do = [
+  { tool = { name = "search", input = { query = "actl" }, error = "the index is offline" } },
+  { say = "The search failed." },
+]
+
+[[turn]]
+when = "(?i)^ask"
+do = [
+  { ask = { text = "Delete the file?", options = [
+    { id = "yes", name = "Allow", kind = "allow_once" },
+    { id = "no", name = "Reject", kind = "reject_once" },
+  ] } },
+  { say = "You chose {answer}." },
+]
+
+[[turn]]
+when = "(?i)^input"
+do = [{ ask = { text = "Which color?" } }, { say = "You said {answer}." }]
+
+[[turn]]
+when = "(?i)^artifact"
+do = [{ artifact = { name = "report.md", text = "# Report" } }, { say = "The report is ready." }]
+
+[[turn]]
+when = "(?i)^state"
+do = [{ state = { count = 1 } }, { state = { count = 2 } }, { say = "The state changed." }]
+
+[[turn]]
+when = "(?i)^fail"
+do = [{ say = "I try." }, { fail = "the model is not available" }]
+
+[[turn]]
+when = "(?i)^wait"
+do = [{ say = "I wait." }, { wait_for_cancel = true }]
+
+# The check of a cancel sends this prompt.
+[[turn]]
+when = "(?i)^count"
+do = [{ say = "one" }, { wait_for_cancel = true }]
+
+[[turn]]
+when = "(?i)^drop"
+do = [{ say = "I go." }, { drop = true }]

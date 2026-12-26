@@ -1,0 +1,7 @@
+{
+  "name": "actl",
+  "version": "0.1.0",
+  "description": "Teaches an agent to test other agents with the actl command line tool",
+  "repository": "https://github.com/BR5-TECH/actl",
+  "license": "Apache-2.0"
+}

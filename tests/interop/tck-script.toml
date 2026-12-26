@@ -1,0 +1,38 @@
+# The behaviour that the A2A test kit asks for. The kit selects each one with
+# the id of its message (scenarios/*.feature in a2aproject/a2a-tck).
+
+[[turn]]
+when = "^tck-complete-task"
+do = [{ say = "Hello from TCK" }]
+
+[[turn]]
+when = "^tck-artifact-text"
+do = [{ artifact = { name = "text", text = "Generated text content" } }]
+
+[[turn]]
+when = "^tck-artifact-data"
+do = [{ artifact = { name = "data", data = { key = "value", count = 42 } } }]
+
+[[turn]]
+when = "^tck-input-required"
+do = [{ ask = { text = "More input is needed" } }, { say = "Thank you" }]
+
+[[turn]]
+when = "^tck-artifact-file-url"
+do = [{ artifact = { name = "output.txt", url = "https://example.com/output.txt", media_type = "text/plain" } }]
+
+[[turn]]
+when = "^tck-artifact-file"
+do = [{ artifact = { name = "output.txt", base64 = "SGVsbG8=", media_type = "text/plain" } }]
+
+[[turn]]
+when = "^tck-(message-response|stream-002)"
+do = [{ reply = "Direct message response" }]
+
+[[turn]]
+when = "^tck-reject-task"
+do = [{ fail = "rejected" }]
+
+[[turn]]
+when = "^tck-stream-"
+do = [{ artifact = { name = "stream", text = "Stream hello from TCK" } }]

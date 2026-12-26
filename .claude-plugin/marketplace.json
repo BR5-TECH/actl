@@ -1,0 +1,12 @@
+{
+  "name": "actl",
+  "owner": { "name": "BR5-TECH" },
+  "description": "Test AI agents over ACP, A2A and AG-UI",
+  "plugins": [
+    {
+      "name": "actl",
+      "source": "./",
+      "description": "Teaches an agent to test other agents with the actl command line tool"
+    }
+  ]
+}
