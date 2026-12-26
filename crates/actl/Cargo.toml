@@ -30,6 +30,3 @@ tempfile.workspace = true
 pkg-url = "{ repo }/releases/download/v{ version }/actl-{ target }{ archive-suffix }"
 bin-dir = "actl-{ target }/{ bin }{ binary-ext }"
 pkg-fmt = "tgz"
-
-[package.metadata.binstall.overrides.x86_64-pc-windows-msvc]
-pkg-fmt = "zip"

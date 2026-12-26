@@ -30,14 +30,12 @@ async fn a_line_has_a_limit() {
     }
 }
 
-#[cfg(unix)]
 fn shell(script: &str) -> (Duplex, Trace) {
     let trace = Trace::default();
     let target = Target::command("sh", vec!["-c".into(), script.into()]);
     (spawn(&target, trace.clone()).unwrap(), trace)
 }
 
-#[cfg(unix)]
 fn stderr(trace: &Trace) -> Vec<String> {
     let lines = trace.frames().into_iter().filter_map(|f| match f.kind {
         crate::FrameKind::Stderr { line } => Some(line),
@@ -46,7 +44,6 @@ fn stderr(trace: &Trace) -> Vec<String> {
     lines.collect()
 }
 
-#[cfg(unix)]
 #[tokio::test]
 async fn a_process_gets_and_gives_each_message() {
     let (mut link, _) = shell("while read -r line; do printf '%s\\r\\n\\n' \"$line\"; done");
@@ -57,7 +54,6 @@ async fn a_process_gets_and_gives_each_message() {
 }
 
 /// More than a pipe holds, in both directions at the same time.
-#[cfg(unix)]
 #[tokio::test]
 async fn a_large_message_does_not_block_the_other_direction() {
     let (mut link, _) = shell("exec cat");
@@ -66,7 +62,6 @@ async fn a_large_message_does_not_block_the_other_direction() {
     assert_eq!(link.receive().await.unwrap().unwrap(), large);
 }
 
-#[cfg(unix)]
 #[tokio::test]
 async fn the_log_of_a_process_is_complete() {
     let (mut link, trace) = shell("printf 'a\\377\\n' >&2; echo last >&2");
@@ -76,7 +71,6 @@ async fn the_log_of_a_process_is_complete() {
 
 /// The process holds a pipe that this test reads. The end of the pipe is the
 /// end of the process.
-#[cfg(unix)]
 #[tokio::test]
 async fn close_ends_a_process_that_ignores_the_end_of_its_input() {
     let folder = tempfile::tempdir().unwrap();

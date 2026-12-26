@@ -26,7 +26,7 @@ main() {
     case "$(uname -s)" in
         Darwin) system="apple-darwin" ;;
         Linux) system="unknown-linux-musl" ;;
-        *) fail "no program for $(uname -s). Use: cargo install --git $repo actl" ;;
+        *) fail "actl supports macOS and Linux, not $(uname -s)" ;;
     esac
     case "$(uname -m)" in
         x86_64 | amd64) machine="x86_64" ;;

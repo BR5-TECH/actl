@@ -250,7 +250,6 @@ impl Host {
     }
 }
 
-#[cfg(unix)]
 fn signal_name(status: std::process::ExitStatus) -> Option<String> {
     use std::os::unix::process::ExitStatusExt;
     status.signal().map(|number| match number {
@@ -261,11 +260,6 @@ fn signal_name(status: std::process::ExitStatus) -> Option<String> {
         15 => "SIGTERM".into(),
         other => format!("signal {other}"),
     })
-}
-
-#[cfg(not(unix))]
-fn signal_name(_: std::process::ExitStatus) -> Option<String> {
-    None
 }
 
 async fn copy(mut from: impl AsyncReadExt + Unpin, to: &Mutex<Output>) {

@@ -70,13 +70,10 @@ async fn no_path_leaves_the_session_folder() {
         // A file that does not exist yet, in a real folder outside.
         inside.join("..").join(outside.path().file_name().unwrap()).join("new"),
     ];
-    #[cfg(unix)]
-    {
-        std::os::unix::fs::symlink(&secret, inside.join("link")).unwrap();
-        std::os::unix::fs::symlink(outside.path().join("new"), inside.join("dangling")).unwrap();
-        std::os::unix::fs::symlink(outside.path(), inside.join("folder")).unwrap();
-        paths.extend(["link", "dangling", "folder/new"].map(|p| inside.join(p)));
-    }
+    std::os::unix::fs::symlink(&secret, inside.join("link")).unwrap();
+    std::os::unix::fs::symlink(outside.path().join("new"), inside.join("dangling")).unwrap();
+    std::os::unix::fs::symlink(outside.path(), inside.join("folder")).unwrap();
+    paths.extend(["link", "dangling", "folder/new"].map(|p| inside.join(p)));
     for path in paths {
         for method in ["fs/read_text_file", "fs/write_text_file"] {
             let answer = f.ask(method, json!({ "path": path, "content": "y" })).await;
@@ -87,7 +84,6 @@ async fn no_path_leaves_the_session_folder() {
     assert!(!outside.path().join("new").exists());
 }
 
-#[cfg(unix)]
 #[tokio::test]
 async fn a_command_runs_ends_and_can_be_killed() {
     let mut f = fixture(true);

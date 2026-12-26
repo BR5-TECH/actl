@@ -6,9 +6,8 @@ import { dirname, join } from "node:path";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, "../../..");
-const suffix = process.platform === "win32" ? ".exe" : "";
 
-export const ACTL = process.env.ACTL ?? join(root, `target/debug/actl${suffix}`);
+export const ACTL = process.env.ACTL ?? join(root, "target/debug/actl");
 export const PEERS = process.env.PEERS ?? join(here, "../peers/target/debug");
 export const ACPX = join(here, "node_modules/.bin/acpx");
 export const TCK = process.env.A2A_TCK;

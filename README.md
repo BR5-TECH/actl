@@ -30,9 +30,9 @@ FAIL a2a.task.cancel_done [MUST]
 curl -fsSL https://raw.githubusercontent.com/BR5-TECH/actl/main/install.sh | sh
 ```
 
-This puts one program into `~/.local/bin` on macOS and Linux, and verifies its checksum. `ACTL_INSTALL_DIR` selects another folder, and `ACTL_VERSION=0.1.0` a fixed version, for example in a CI job. The checksum finds a bad download. To see that an archive comes from this repository, use `gh attestation verify <archive> --repo BR5-TECH/actl`. For Windows, take the archive from the [releases](https://github.com/BR5-TECH/actl/releases).
+This puts one program into `~/.local/bin` on macOS and Linux, and verifies its checksum. `ACTL_INSTALL_DIR` selects another folder, and `ACTL_VERSION=0.1.0` a fixed version, for example in a CI job. The checksum finds a bad download. To see that an archive comes from this repository, use `gh attestation verify <archive> --repo BR5-TECH/actl`.
 
-With Rust, either of these works too:
+`actl` supports macOS and Linux. With Rust, either of these works too:
 
 ```sh
 cargo binstall --git https://github.com/BR5-TECH/actl actl
