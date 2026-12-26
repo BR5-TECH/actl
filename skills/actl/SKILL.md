@@ -28,7 +28,13 @@ Each command starts with a protocol, and then says where the agent is:
 | A server that writes `{"url", "token"}` to a file | `actl prompt acp "hi" --connect-file path/to/file.json` |
 | A profile in `actl.toml` | `actl prompt @local "hi"` |
 
-`ws` and `wss` select WebSocket, and `http` and `https` select HTTP. Put a token in an environment variable and name the variable with `--bearer-env`. Never write a token in a command.
+`ws` and `wss` select WebSocket, and `http` and `https` select HTTP.
+
+Give a token in one of three ways:
+
+- `--bearer-env NAME` names an environment variable. Use this for a token that stays valid.
+- `--bearer <token>` gives the token itself. Other users of the computer can see it while `actl` runs, and the shell can store it. Use this only for a short-lived or local token.
+- `--connect-file <file>` reads the URL and the token from the file. `--bearer` and `--bearer-env` are stronger than the token in it.
 
 ## Work in this order
 

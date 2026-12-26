@@ -149,7 +149,7 @@ fn status_error(status: StatusCode, body: &str) -> Error {
     match status {
         StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
             Error::new(Kind::Agent, "rejected", message)
-                .hint("Give a token with --bearer-env or --connect-file.")
+                .hint("Give a token with --bearer, --bearer-env or --connect-file.")
         }
         s if s.is_redirection() => Error::new(Kind::Agent, "redirect", message)
             .hint("actl does not follow a redirect. Use the final URL."),

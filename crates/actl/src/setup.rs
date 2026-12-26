@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use actl_core::config::{TargetConfig, duration};
+use actl_core::config::{TargetConfig, duration, toml_error};
 use actl_core::scenario::SessionConfig;
 use actl_core::{
     AnswerPolicy, ClientOptions, Error, FrontendTool, PermissionMode, Protocol, Result, Target,
@@ -82,8 +82,9 @@ fn read_profile(path: &Path, name: &str) -> Result<Profile> {
         Error::usage("no_config", format!("cannot read the profiles in {shown}: {e}"))
             .hint("Give the file with --config, or name a protocol and use --url.")
     })?;
-    let mut config: Config = toml::from_str(&text)
-        .map_err(|e| Error::usage("bad_config", format!("{shown} is not valid: {e}")))?;
+    let mut config: Config = toml::from_str(&text).map_err(|e| {
+        Error::usage("bad_config", format!("{shown} is not valid: {}", toml_error(&text, &e)))
+    })?;
     let known: Vec<String> = config.profile.keys().cloned().collect();
     config.profile.remove(name).ok_or_else(|| {
         Error::usage("no_profile", format!("{shown} has no profile `{name}`"))
@@ -108,13 +109,15 @@ pub fn build(
         url: agent.url.clone(),
         connect_file: agent.connect_file.clone(),
         command: (!command.is_empty()).then(|| command.to_vec()),
+        bearer: agent.bearer.clone(),
         bearer_env: agent.bearer_env.clone(),
         header_env: agent.header_env.iter().cloned().collect(),
         env: BTreeMap::new(),
     };
     let target = if from_flags.is_empty() {
         let mut target = profile.target.clone();
-        if from_flags.bearer_env.is_some() {
+        if from_flags.bearer.is_some() || from_flags.bearer_env.is_some() {
+            target.bearer = from_flags.bearer;
             target.bearer_env = from_flags.bearer_env;
         }
         target.header_env.extend(from_flags.header_env);
@@ -262,6 +265,10 @@ mod tests {
         // The variable is not set, so each use of it is an error.
         let code = from_words(&line, &agent, &[]).err().unwrap().code;
         assert_eq!(code, "no_variable");
+        agent.bearer = Some(actl_core::target::Secret::new("mine"));
+        let (setup, _) = from_words(&line, &agent, &[]).unwrap();
+        assert_eq!(setup.target.bearer.unwrap().expose(), "mine");
+        agent.bearer = None;
         agent.url = Some("http://elsewhere.example".into());
         let (setup, _) = from_words(&line, &agent, &[]).unwrap();
         assert!(setup.target.bearer.is_none());

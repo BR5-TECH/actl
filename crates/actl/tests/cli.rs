@@ -174,7 +174,15 @@ fn a_profile_names_an_agent_and_its_token_stays_hidden() {
     let connect = format!(r#"{{"url":"{}","token":"s3cret"}}"#, mock.url("http"));
     std::fs::write(folder.path().join("agent.json"), connect).unwrap();
     expect(folder.path(), 0, &["inspect", "acp", "--connect-file", "agent.json"]);
-    let output = actl(folder.path(), &["inspect", "acp", "--url", mock.url("http")]);
+    let url = mock.url("http");
+    for (code, flags) in [
+        (0, &["--bearer", "s3cret"][..]),
+        (2, &["--bearer", ""]),
+        (2, &["--bearer", "a", "--bearer-env", "B"]),
+    ] {
+        expect(folder.path(), code, &[&["inspect", "acp", "--url", url][..], flags].concat());
+    }
+    let output = actl(folder.path(), &["inspect", "acp", "--url", url]);
     assert_eq!(output.status.code(), Some(1));
     assert!(text(&output.stderr).starts_with("error[rejected]"));
 }

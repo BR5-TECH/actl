@@ -20,6 +20,10 @@ pub struct TargetConfig {
     pub env: BTreeMap<String, String>,
     /// A JSON file with `url` and `token`, which a running agent writes.
     pub connect_file: Option<PathBuf>,
+    /// The bearer token. Only the command line gives it: a file names a variable,
+    /// so that nobody stores a token by accident.
+    #[serde(skip)]
+    pub bearer: Option<Secret>,
     /// The environment variable that holds the bearer token.
     pub bearer_env: Option<String>,
     /// Header names with the environment variables that hold their values.
@@ -56,7 +60,9 @@ impl TargetConfig {
             return Err(Error::usage("no_target", "the agent to test is not given")
                 .hint("Give --url <url>, --connect-file <file>, @profile, or `-- <command>`."));
         };
-        if let Some(name) = &self.bearer_env {
+        if let Some(token) = &self.bearer {
+            target.bearer = Some(token.clone());
+        } else if let Some(name) = &self.bearer_env {
             target.bearer = Some(from_env(name)?);
         }
         for (header, name) in &self.header_env {
@@ -90,6 +96,14 @@ fn read_connect_file(path: &Path) -> Result<Target> {
     let mut target = Target::url(connect.url);
     target.bearer = connect.token.map(Secret::new);
     Ok(target)
+}
+
+/// Says what is wrong in a TOML file. It leaves out the line itself, which the
+/// parser would show and which can hold a token.
+pub fn toml_error(text: &str, error: &toml::de::Error) -> String {
+    let start = error.span().and_then(|span| text.get(..span.start));
+    let line = start.map(|before| format!("line {}: ", before.matches('\n').count() + 1));
+    format!("{}{}", line.unwrap_or_default(), error.message())
 }
 
 /// Reads `500ms`, `30s` or `2m`.
@@ -147,6 +161,14 @@ mod tests {
     }
 
     #[test]
+    fn a_toml_error_names_the_line_and_does_not_show_it() {
+        let text = "url = 'http://x'\nbearer = 'abc'";
+        let error = toml_error(text, &toml::from_str::<TargetConfig>(text).unwrap_err());
+        assert!(error.starts_with("line 2: unknown field `bearer`"), "{error}");
+        assert!(!error.contains("abc"), "{error}");
+    }
+
+    #[test]
     fn a_connect_file_gives_the_url_and_the_token() {
         let folder = tempfile::tempdir().unwrap();
         let write = |text: &str| std::fs::write(folder.path().join("c.json"), text).unwrap();
@@ -155,6 +177,9 @@ mod tests {
         let target = config.resolve(folder.path()).unwrap();
         assert_eq!(target.as_url().unwrap(), "ws://127.0.0.1:1/acp");
         assert_eq!(target.bearer.unwrap().expose(), "abc");
+        // The token of the command line is stronger.
+        let flagged = TargetConfig { bearer: Some(Secret::new("mine")), ..config.clone() };
+        assert_eq!(flagged.resolve(folder.path()).unwrap().bearer.unwrap().expose(), "mine");
         write(r#"{"token":"abc""#);
         let error = config.resolve(folder.path()).unwrap_err();
         assert_eq!(error.code, "bad_connect_file");
