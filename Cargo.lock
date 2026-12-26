@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "actl"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "actl-a2a",
  "actl-acp",
@@ -21,7 +21,7 @@ dependencies = [
 
 [[package]]
 name = "actl-a2a"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "actl-core",
  "async-trait",
@@ -36,7 +36,7 @@ dependencies = [
 
 [[package]]
 name = "actl-acp"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "actl-core",
  "async-trait",
@@ -52,7 +52,7 @@ dependencies = [
 
 [[package]]
 name = "actl-agui"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "actl-core",
  "async-trait",
@@ -68,7 +68,7 @@ dependencies = [
 
 [[package]]
 name = "actl-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "axum",
