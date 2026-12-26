@@ -1,0 +1,198 @@
+//! What the program prints.
+
+use std::collections::HashMap;
+use std::io::Write;
+
+use actl_core::error::Kind;
+use actl_core::{Error, Event, Frame, Outcome, QuestionKind, ToolStatus, TurnReport};
+use serde::Serialize;
+use serde_json::{Value, json};
+
+use crate::args::Format;
+
+/// The version of the JSON output. It changes when a field changes its meaning
+/// or goes away.
+pub const JSON_VERSION: u32 = 1;
+
+/// How much of a tool value the text format shows.
+const SHORT: usize = 400;
+
+pub const FAILED: u8 = 1;
+pub const TIMEOUT: u8 = 3;
+pub const NOT_AS_EXPECTED: u8 = 4;
+pub const DENIED: u8 = 5;
+pub const INTERRUPTED: u8 = 130;
+
+pub fn exit_code(error: &Error) -> u8 {
+    match error.kind {
+        Kind::Usage => 2,
+        Kind::Timeout => TIMEOUT,
+        Kind::Agent | Kind::Protocol | Kind::Transport => FAILED,
+    }
+}
+
+/// Prints without a panic where the reader closed the pipe.
+pub fn print(text: &str) {
+    let mut out = std::io::stdout().lock();
+    if out.write_all(text.as_bytes()).and_then(|()| out.flush()).is_err() {
+        std::process::exit(0);
+    }
+}
+
+pub fn line(text: &str) {
+    print(&format!("{text}\n"));
+}
+
+/// Prints one JSON object with the version of its form.
+pub fn json(value: impl Serialize) {
+    let mut object = json!({ "actl": JSON_VERSION });
+    let value = serde_json::to_value(value).expect("the output is plain data");
+    if let (Some(object), Value::Object(fields)) = (object.as_object_mut(), value) {
+        object.extend(fields);
+    }
+    line(&object.to_string());
+}
+
+pub fn error(error: &Error, format: Format) {
+    if format == Format::Json {
+        json(json!({ "error": error }));
+        return;
+    }
+    eprintln!("error[{}]: {}", error.code, error.message);
+    if let Some(data) = &error.data {
+        eprintln!("  data: {}", short(&data.to_string()));
+    }
+    if let Some(hint) = &error.hint {
+        eprintln!("  hint: {hint}");
+    }
+}
+
+/// Prints one message of the protocol as it is.
+pub fn wire(frame: &Frame) {
+    if let Some(body) = frame.message() {
+        line(&body.to_string());
+    }
+}
+
+pub fn short(text: &str) -> String {
+    if text.chars().count() <= SHORT {
+        return text.to_owned();
+    }
+    let start: String = text.chars().take(SHORT).collect();
+    format!("{start}… (use --trace to see all)")
+}
+
+/// Prints the events of a turn for a person.
+#[derive(Default)]
+pub struct TextView {
+    /// True where the last output was a part of a message, with no new line.
+    open: bool,
+    last_message: Option<String>,
+    /// The name of each tool call, because only its first event has the name.
+    tools: HashMap<String, String>,
+    quiet: bool,
+}
+
+impl TextView {
+    pub fn new(format: Format) -> Self {
+        Self { quiet: format == Format::Quiet, ..Self::default() }
+    }
+
+    pub fn show(&mut self, event: &Event) {
+        match event {
+            Event::Text { id, delta } => {
+                if self.last_message.as_ref() != Some(id) {
+                    self.end_line();
+                    self.last_message = Some(id.clone());
+                }
+                print(delta);
+                self.open = !delta.ends_with('\n') && (self.open || !delta.is_empty());
+            }
+            _ if self.quiet => {}
+            Event::Thought { id, delta } => {
+                if self.last_message.as_ref() != Some(id) {
+                    self.end_line();
+                    print("[thought] ");
+                    self.last_message = Some(id.clone());
+                }
+                print(delta);
+                self.open = true;
+            }
+            Event::Tool { id, name, status, input, output, error } => {
+                let status = match status {
+                    ToolStatus::Running => "running",
+                    ToolStatus::Done => "done",
+                    ToolStatus::Failed => "failed",
+                };
+                if let Some(name) = name {
+                    self.tools.insert(id.clone(), name.clone());
+                }
+                let name = self.tools.get(id).unwrap_or(id).clone();
+                self.note(&format!("[tool] {name} ({status})"));
+                let output = output.as_ref().filter(|_| error.is_none()).map(plain);
+                let input = input.as_ref().map(Value::to_string);
+                for (label, value) in
+                    [("input", input), ("output", output), ("error", error.clone())]
+                {
+                    if let Some(value) = value {
+                        self.note(&format!("  {label}: {}", short(&value)));
+                    }
+                }
+            }
+            Event::Question { kind, text, options, answer, .. } => {
+                let kind = match kind {
+                    QuestionKind::Permission => "permission",
+                    QuestionKind::Input => "question",
+                    QuestionKind::Auth => "sign-in",
+                };
+                let answer = answer.as_ref().map(|a| format!(" -> {a}")).unwrap_or_default();
+                self.note(&format!("[{kind}] {text}{answer}"));
+                for option in options {
+                    self.note(&format!("  {}: {}", option.id, option.name));
+                }
+            }
+            Event::Artifact { id, name, text, data, .. } => {
+                self.note(&format!("[artifact] {}", name.as_deref().unwrap_or(id)));
+                let data = data.as_ref().map(Value::to_string);
+                for value in [Some(text.clone()), data].into_iter().flatten() {
+                    if !value.is_empty() {
+                        self.note(&format!("  {}", short(&value)));
+                    }
+                }
+            }
+            Event::State { value } => self.note(&format!("[state] {}", short(&value.to_string()))),
+            Event::Warning { code, message } => self.note(&format!("[warning] {code}: {message}")),
+            Event::Ended { outcome, detail } => {
+                let detail = detail.as_ref().filter(|d| *d != outcome.as_str());
+                let detail = detail.map(|d| format!(" {d}")).unwrap_or_default();
+                self.note(&format!("[{}]{detail}", outcome.as_str()));
+            }
+            Event::Started | Event::Other { .. } => {}
+        }
+    }
+
+    pub fn note(&mut self, text: &str) {
+        self.end_line();
+        self.last_message = None;
+        line(text);
+    }
+
+    pub fn end_line(&mut self) {
+        if std::mem::take(&mut self.open) {
+            line("");
+        }
+    }
+}
+
+/// A string without its quotes, and each other value as JSON.
+fn plain(value: &Value) -> String {
+    value.as_str().map_or_else(|| value.to_string(), str::to_owned)
+}
+
+/// The exit code of a turn that ended.
+pub fn turn_code(report: &TurnReport) -> u8 {
+    match report.outcome {
+        Some(Outcome::Completed | Outcome::NeedsInput) => 0,
+        _ => FAILED,
+    }
+}
