@@ -292,6 +292,10 @@ impl Agent for A2aAgent {
         &self.card
     }
 
+    fn address(&self) -> Option<String> {
+        Some(format!("{} {}", self.channel.binding.as_str(), self.channel.interface.url))
+    }
+
     /// The agent makes the id of a context, so there is nothing to open. A
     /// session is a context, with the task that waits after a `#`.
     async fn open(&mut self, session: Option<&str>) -> Result<()> {

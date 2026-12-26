@@ -1,7 +1,7 @@
 //! Checks of the input that the agent takes and refuses.
 
 use actl_core::http::{EVENT_STREAM, HttpClient, JSON, content_type};
-use actl_core::{CheckContext, Error, Result, Target, Trace, Verdict};
+use actl_core::{CheckContext, Error, Result, Target, Verdict};
 use reqwest::header::{ACCEPT, CONTENT_TYPE};
 use reqwest::{Method, Response};
 use serde_json::{Value, json};
@@ -16,7 +16,7 @@ struct Sender<'a> {
 
 impl<'a> Sender<'a> {
     fn new(context: &'a CheckContext<'a>, target: &Target) -> Result<Self> {
-        Ok(Self { context, http: HttpClient::new(target, Trace::default(), false)? })
+        Ok(Self { context, http: HttpClient::new(target, context.trace.clone(), false)? })
     }
 
     async fn send(&self, body: String) -> Result<Response> {

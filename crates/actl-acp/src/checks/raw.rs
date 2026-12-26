@@ -1,7 +1,7 @@
 //! A connection for a check that sends exact messages.
 
 use actl_core::jsonrpc::{Message, request};
-use actl_core::{CheckContext, Error, Result, Trace, Verdict};
+use actl_core::{CheckContext, Error, Result, Verdict};
 use serde_json::{Value, json};
 
 use crate::client::dialect;
@@ -18,9 +18,8 @@ pub struct Raw<'a> {
 
 impl<'a> Raw<'a> {
     pub async fn open(context: &'a CheckContext<'a>) -> Result<Self> {
-        let trace = Trace::default();
-        context.target.secrets().for_each(|s| trace.hide(s));
-        let link = context.limit(crate::open_link(context.target, trace)).await?;
+        let open = crate::open_link(context.target, context.trace.clone());
+        let link = context.limit(open).await?;
         Ok(Self { context, link, dialect: dialect(context.version.id), seen: Vec::new() })
     }
 

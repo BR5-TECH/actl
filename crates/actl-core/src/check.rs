@@ -120,6 +120,8 @@ pub struct CheckContext<'a> {
     pub timeout: Duration,
     /// False where the user allows no prompt.
     pub may_prompt: bool,
+    /// The record of all checks. It hides the secrets of the target.
+    pub trace: Trace,
     probe: OnceCell<Probe>,
 }
 
@@ -158,8 +160,14 @@ impl<'a> CheckContext<'a> {
             prompt,
             timeout,
             may_prompt,
+            trace: Trace::default(),
             probe: OnceCell::new(),
         })
+    }
+
+    /// Records all checks in `trace`.
+    pub fn with_trace(self, trace: Trace) -> Self {
+        Self { trace, ..self }
     }
 
     /// The shared session. It is made one time.
@@ -177,9 +185,8 @@ impl<'a> CheckContext<'a> {
     }
 
     async fn make_probe(&self) -> Result<Probe> {
-        let trace = Trace::default();
-        self.target.secrets().for_each(|s| trace.hide(s));
-        let connect = self.protocol.connect(self.target, self.options, trace.clone());
+        // The probe is the first session, so the frames up to its end are its own.
+        let connect = self.protocol.connect(self.target, self.options, self.trace.clone());
         let mut agent = self.limit(connect).await?;
         let about = agent.about().clone();
         self.limit(agent.open(None)).await?;
@@ -196,7 +203,7 @@ impl<'a> CheckContext<'a> {
         }
         let session = agent.session();
         let _ = self.limit(agent.close()).await;
-        Ok(Probe { about, session, report, error, frames: trace.frames() })
+        Ok(Probe { about, session, report, error, frames: self.trace.frames() })
     }
 
     pub async fn limit<T>(&self, work: impl Future<Output = Result<T>>) -> Result<T> {

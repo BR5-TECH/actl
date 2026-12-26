@@ -385,7 +385,10 @@ fn failure(expect: &Expect, report: &StepReport, messages: &[Value]) -> Option<S
         ),
         Expect::Artifact(name) => check(
             turn.artifacts.iter().any(|a| a.name.as_deref() == Some(name)),
-            format!("there is no artifact {name:?}"),
+            format!(
+                "there is no artifact {name:?}. The turn gave: {:?}",
+                turn.artifacts.iter().filter_map(|a| a.name.as_deref()).collect::<Vec<_>>()
+            ),
         ),
         Expect::ArtifactContains(part) => check(
             turn.artifacts.iter().any(|a| {

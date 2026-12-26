@@ -88,6 +88,11 @@ fn each_result_has_its_exit_code() {
     }
     let faulty = ["check", "acp", "--only", "acp.jsonrpc", "--", ACTL, "mock", "acp", "--stdio"];
     expect(folder.path(), 4, &[&faulty[..], &["--fault", "unknown-method"]].concat());
+    // The trace of a check holds the message that broke the rule.
+    let traced = ["check", "acp", "--trace", "t.jsonl", "--no-prompt"];
+    expect(folder.path(), 0, &with_stdio(&traced));
+    let trace = std::fs::read_to_string(folder.path().join("t.jsonl")).unwrap();
+    assert!(trace.contains("_actl/unknown"), "{trace}");
 }
 
 #[test]

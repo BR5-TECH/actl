@@ -33,7 +33,7 @@ Each command starts with a protocol, and then says where the agent is:
 ## Work in this order
 
 1. **Inspect.** `actl inspect <protocol> …` shows the version and the capabilities. If this fails, the error names the cause and the next step.
-2. **Check.** `actl check <protocol> … --no-prompt` tests the protocol, and no model works. Then run it without `--no-prompt` for the rules of a turn. This sends a few short prompts, which can cost money.
+2. **Check.** `actl check <protocol> … --no-prompt` tests the protocol, and no model works. Then run it without `--no-prompt` for the rules of a turn. This sends a few short prompts, which can cost money and leave test tasks or sessions on the agent.
 3. **Prompt.** `actl prompt <protocol> … "first" "second"` runs turns in one session. Add `--format json` to read the result with a program.
 4. **Write a scenario** when the behaviour must stay. Run it with `actl test file.toml`. Read `references/scenarios.md` first.
 5. **Read the trace** when a result is a surprise. Add `--trace trace.jsonl` to any command. Each line is one message with its direction and its time.

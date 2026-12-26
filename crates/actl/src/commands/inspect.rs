@@ -16,6 +16,7 @@ pub async fn run(args: InspectArgs) -> Result<u8> {
             "protocol": setup.protocol.id(),
             "version": agent.version(),
             "transport": transport,
+            "address": agent.address(),
             "about": agent.about(),
         })),
         Format::Text | Format::Quiet => {
@@ -26,6 +27,9 @@ pub async fn run(args: InspectArgs) -> Result<u8> {
                     agent.version(),
                     transport.as_str()
                 ));
+                if let Some(address) = agent.address() {
+                    output::line(&format!("selected {address}"));
+                }
             }
             let about = serde_json::to_string_pretty(agent.about()).expect("the value is JSON");
             output::line(&about);

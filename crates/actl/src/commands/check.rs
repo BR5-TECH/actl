@@ -4,7 +4,7 @@ use actl_core::{CheckContext, CheckResult, Level, Result, Status};
 use serde_json::json;
 
 use super::no_more;
-use crate::args::{CheckArgs, LevelArg, ReportFormat};
+use crate::args::{CheckArgs, Format, LevelArg, ReportFormat};
 use crate::junit::{self, Case, CaseResult};
 use crate::output::{self, short};
 use crate::setup;
@@ -22,7 +22,8 @@ pub async fn run(args: CheckArgs) -> Result<u8> {
         &args.prompt,
         setup.timeout,
         !args.no_prompt,
-    )?;
+    )?
+    .with_trace(setup::trace(&args.agent, &setup.target, Format::Text)?);
     let min_level = (args.level == LevelArg::Must).then_some(Level::Must);
     let selection = Selection { min_level, only: args.only };
     let text = args.format == ReportFormat::Text;

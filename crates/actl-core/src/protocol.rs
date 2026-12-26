@@ -120,6 +120,11 @@ pub trait Agent: Send {
     /// What the agent says about itself: its card, or its capabilities.
     fn about(&self) -> &Value;
 
+    /// The address that the client selected, where the agent offers several.
+    fn address(&self) -> Option<String> {
+        None
+    }
+
     /// Opens a session, or continues `session`.
     async fn open(&mut self, session: Option<&str>) -> Result<()>;
 

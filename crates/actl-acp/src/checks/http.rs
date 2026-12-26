@@ -2,7 +2,7 @@
 
 use actl_core::http::{EVENT_STREAM, HttpClient, JSON};
 use actl_core::jsonrpc::{INVALID_REQUEST, request};
-use actl_core::{CheckContext, Error, FrameKind, Result, Target, Trace, Transport, Verdict};
+use actl_core::{CheckContext, Error, FrameKind, Result, Target, Transport, Verdict};
 use reqwest::header::{ACCEPT, CONTENT_TYPE};
 use reqwest::{Method, Response, StatusCode, Version};
 use serde_json::{Value, json};
@@ -20,7 +20,7 @@ struct Http<'a> {
 
 impl<'a> Http<'a> {
     fn new(context: &'a CheckContext<'a>) -> Result<Self> {
-        let client = HttpClient::new(context.target, Trace::default(), false)?;
+        let client = HttpClient::new(context.target, context.trace.clone(), false)?;
         Ok(Self { context, client, url: context.target.as_url()?.to_owned() })
     }
 
@@ -77,12 +77,12 @@ pub async fn token_is_needed(context: &CheckContext<'_>) -> Verdict {
     let target = Target { bearer: None, ..context.target.clone() };
     let result = match context.transport {
         Transport::WebSocket => {
-            let connect = actl_core::websocket::connect(&target, Trace::default());
+            let connect = actl_core::websocket::connect(&target, context.trace.clone());
             context.limit(connect).await.map(|_| ())
         }
         _ => {
             let work = async {
-                let client = HttpClient::new(&target, Trace::default(), false)?;
+                let client = HttpClient::new(&target, context.trace.clone(), false)?;
                 let params = dialect(context.version.id).initialize(context.options);
                 let body = request(&json!(1), "initialize", &params);
                 let response = client.post(target.as_url()?, &body, JSON, &[]).await?;
@@ -103,7 +103,7 @@ pub async fn token_is_needed(context: &CheckContext<'_>) -> Verdict {
 }
 
 pub async fn upgrade_names_the_connection(context: &CheckContext<'_>) -> Verdict {
-    let connect = actl_core::websocket::connect(context.target, Trace::default());
+    let connect = actl_core::websocket::connect(context.target, context.trace.clone());
     match context.limit(connect).await {
         Ok((_, headers)) if headers.contains_key(CONNECTION_ID) => Verdict::Pass,
         Ok(_) => Verdict::fail(format!("the answer has no {CONNECTION_ID} header")),

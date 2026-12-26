@@ -1,7 +1,7 @@
 //! A channel for a check, and the comparison of an error.
 
 use actl_core::http::HttpClient;
-use actl_core::{CheckContext, Error, Result, Target, Trace, Verdict};
+use actl_core::{CheckContext, Error, Result, Target, Verdict};
 use serde_json::Value;
 
 use crate::card::{self, Selected};
@@ -18,7 +18,7 @@ pub async fn channel_as(context: &CheckContext<'_>, target: &Target) -> Result<C
     let Selected { interface, binding, codec } =
         card::select(about, context.version.id, context.options)?;
     card::may_send_credentials(target, context.options, &interface.url)?;
-    let http = HttpClient::new(target, Trace::default(), false)?;
+    let http = HttpClient::new(target, context.trace.clone(), false)?;
     Ok(Channel::new(http, interface, binding, codec))
 }
 

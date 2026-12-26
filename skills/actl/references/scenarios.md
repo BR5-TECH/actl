@@ -37,7 +37,21 @@ expect = [{ result = { at = "/sessions/0/sessionId" } }]
 
 Run it with `actl test file.toml`. Give `--on <protocol>`, `--url` or `-- <command>` to run it against another agent. Add `--format junit` for a CI system.
 
+A question that ends a turn (`needs_input`, in A2A and AG-UI) gets its answer from the next step:
+
+```toml
+[[step]]
+prompt = "Book a table."
+expect = [{ outcome = "needs_input" }, { question = "Which day?" }]
+
+[[step]]
+prompt = "Friday"
+expect = [{ outcome = "completed" }]
+```
+
 ## File
+
+Only `step` is required. `protocol` and `target` can come from the command line.
 
 | Field | Meaning |
 |---|---|
@@ -56,11 +70,13 @@ A step has either `prompt` or `call`.
 
 | Field | Meaning |
 |---|---|
-| `answers` | Answers for the questions of the turn, in order: an option id, kind or name. An answer that no question uses is a failure. |
+| `answers` | Answers for the permission requests inside the turn (ACP), in order: an option id, kind or name. An answer that no question uses is a failure. |
 | `cancel_on` | Cancels the turn at the first `started`, `text` or `tool` event. |
 | `timeout` | For example `500ms`, `30s` or `2m`. |
 
 ## Expectations
+
+`contains`, `lacks` and `question` look for a part of the text, with the same upper and lower case. Names of tools and artifacts must be equal. For anything wider, use `text_matches` with a regular expression.
 
 | Expectation | Holds where |
 |---|---|
