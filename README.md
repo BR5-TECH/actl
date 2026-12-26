@@ -66,7 +66,7 @@ actl mock acp
 
 `--format json` gives one object for a program, `--format wire` each message of the protocol, and `--trace file` a record of all messages with their times.
 
-An agent gets nothing without your flag: `actl` refuses permission requests, and gives no files and no commands. Tokens come from environment variables, and never show in the output.
+An agent gets nothing without your flag: `actl` refuses permission requests, and gives no files and no commands. Give a token with `--bearer-env NAME`, `--bearer <token>` or `--connect-file <file>`. It never shows in the output.
 
 ### Profiles
 

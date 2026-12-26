@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use actl_core::config::parse_duration;
+use actl_core::target::Secret;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 
 const EXIT_CODES: &str = "\
@@ -127,6 +128,9 @@ pub struct AgentArgs {
     /// A JSON file with `url` and `token`, which a running agent writes
     #[arg(long, value_name = "FILE")]
     pub connect_file: Option<PathBuf>,
+    /// The bearer token. Other users of this computer can see it while actl runs
+    #[arg(long, value_name = "TOKEN", value_parser = token, conflicts_with = "bearer_env")]
+    pub bearer: Option<Secret>,
     /// The environment variable that holds the bearer token
     #[arg(long, value_name = "NAME")]
     pub bearer_env: Option<String>,
@@ -332,6 +336,11 @@ pub enum SkillAction {
         /// For example scenarios
         reference: Option<String>,
     },
+}
+
+/// A token is empty where the command that had to print it failed.
+fn token(text: &str) -> Result<Secret, String> {
+    if text.trim().is_empty() { Err("the token is empty".into()) } else { Ok(Secret::new(text)) }
 }
 
 fn pair(text: &str) -> Result<(String, String), String> {

@@ -108,13 +108,15 @@ pub fn build(
         url: agent.url.clone(),
         connect_file: agent.connect_file.clone(),
         command: (!command.is_empty()).then(|| command.to_vec()),
+        bearer: agent.bearer.clone(),
         bearer_env: agent.bearer_env.clone(),
         header_env: agent.header_env.iter().cloned().collect(),
         env: BTreeMap::new(),
     };
     let target = if from_flags.is_empty() {
         let mut target = profile.target.clone();
-        if from_flags.bearer_env.is_some() {
+        if from_flags.bearer.is_some() || from_flags.bearer_env.is_some() {
+            target.bearer = from_flags.bearer;
             target.bearer_env = from_flags.bearer_env;
         }
         target.header_env.extend(from_flags.header_env);

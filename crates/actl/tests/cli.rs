@@ -174,7 +174,31 @@ fn a_profile_names_an_agent_and_its_token_stays_hidden() {
     let connect = format!(r#"{{"url":"{}","token":"s3cret"}}"#, mock.url("http"));
     std::fs::write(folder.path().join("agent.json"), connect).unwrap();
     expect(folder.path(), 0, &["inspect", "acp", "--connect-file", "agent.json"]);
-    let output = actl(folder.path(), &["inspect", "acp", "--url", mock.url("http")]);
+
+    // The token of the command line is stronger than the one of a profile or a file.
+    let url = mock.url("http");
+    let trace = ["--trace", "bearer.jsonl"];
+    for (target, token, code) in [
+        (["--url", url], "s3cret", 0),
+        (["--url", url], "wrong", 1),
+        (["--connect-file", "agent.json"], "wrong", 1),
+        (["--config", "actl.toml"], "wrong", 1),
+        (["--url", url], "", 2),
+    ] {
+        let agent = if target[0] == "--config" { "@local" } else { "acp" };
+        let args = [&["inspect", agent, "--bearer", token][..], &target, &trace].concat();
+        let output = actl(folder.path(), &args);
+        assert_eq!(output.status.code(), Some(code), "{args:?}: {}", text(&output.stderr));
+        let shown = text(&output.stdout) + &text(&output.stderr);
+        assert!(!shown.contains("s3cret"), "{shown}");
+    }
+    expect(
+        folder.path(),
+        2,
+        &["inspect", "acp", "--url", url, "--bearer", "a", "--bearer-env", "B"],
+    );
+
+    let output = actl(folder.path(), &["inspect", "acp", "--url", url]);
     assert_eq!(output.status.code(), Some(1));
     assert!(text(&output.stderr).starts_with("error[rejected]"));
 }

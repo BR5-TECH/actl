@@ -20,6 +20,10 @@ pub struct TargetConfig {
     pub env: BTreeMap<String, String>,
     /// A JSON file with `url` and `token`, which a running agent writes.
     pub connect_file: Option<PathBuf>,
+    /// The bearer token. Only the command line gives it: a file names a variable,
+    /// so that nobody stores a token by accident.
+    #[serde(skip)]
+    pub bearer: Option<Secret>,
     /// The environment variable that holds the bearer token.
     pub bearer_env: Option<String>,
     /// Header names with the environment variables that hold their values.
@@ -56,7 +60,9 @@ impl TargetConfig {
             return Err(Error::usage("no_target", "the agent to test is not given")
                 .hint("Give --url <url>, --connect-file <file>, @profile, or `-- <command>`."));
         };
-        if let Some(name) = &self.bearer_env {
+        if let Some(token) = &self.bearer {
+            target.bearer = Some(token.clone());
+        } else if let Some(name) = &self.bearer_env {
             target.bearer = Some(from_env(name)?);
         }
         for (header, name) in &self.header_env {
