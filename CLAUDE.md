@@ -10,6 +10,7 @@ This file gives rules for coding agents that work in this repository.
 - Do not add benchmarks.
 - Before a job is done, a review agent reads the code, and a test agent proposes and reviews the tests.
 - A pull request describes features and their value to a user, with no attribution line.
+- A merge needs the tests (`gate`) and CodeQL with no new alert. Fix the cause of an alert in the code. Do not dismiss it.
 - `actl` supports macOS and Linux only. Do not add code, tests or CI jobs for another system.
 
 ## Commands
