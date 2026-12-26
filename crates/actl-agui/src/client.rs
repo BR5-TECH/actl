@@ -105,7 +105,7 @@ impl AgUiAgent {
                 }
                 Err(error) => break Err(error),
             };
-            let value = match serde_json::from_str(&event.data) {
+            let value = match actl_core::json::read(event.data.as_bytes()) {
                 Ok(value) => value,
                 Err(e) => {
                     let why = format!("an event is not JSON: {e}");
@@ -346,7 +346,7 @@ fn show(event: &Value, now: &Conversation, control: &mut TurnControl<'_>) {
             let arguments = call.map(|c| field(&c["function"], "arguments")).unwrap_or_default();
             let mut called = tool(ToolStatus::Running);
             if let Event::Tool { input, .. } = &mut called {
-                let parsed = serde_json::from_str(arguments);
+                let parsed = actl_core::json::read(arguments.as_bytes());
                 *input = Some(parsed.unwrap_or_else(|_| json!(arguments)));
             }
             called
@@ -440,7 +440,7 @@ impl Agent for AgUiAgent {
         let mut events = Vec::new();
         while let Some(event) = stream.next().await? {
             events.push(
-                serde_json::from_str(&event.data).map_err(|e| {
+                actl_core::json::read(event.data.as_bytes()).map_err(|e| {
                     Error::protocol("not_json", format!("an event is not JSON: {e}"))
                 })?,
             );

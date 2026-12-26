@@ -7,6 +7,7 @@ use reqwest::{Method, Response, StatusCode};
 use serde_json::Value;
 
 use crate::error::{Error, Kind, Result};
+use crate::json;
 use crate::sse::{SseEvent, SseParser};
 use crate::target::Target;
 use crate::trace::{Direction, Trace};
@@ -124,7 +125,7 @@ impl HttpClient {
     /// Reads a body as JSON and records it.
     pub async fn json(&self, response: Response) -> Result<Value> {
         let text = self.text(response).await?;
-        serde_json::from_str(&text).map_err(|e| {
+        json::read(text.as_bytes()).map_err(|e| {
             Error::protocol("not_json", format!("the agent sent a body that is not JSON: {e}"))
         })
     }

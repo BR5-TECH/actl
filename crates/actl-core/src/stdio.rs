@@ -6,13 +6,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
-use serde_json::Value;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::mpsc;
 
 use crate::duplex::Duplex;
 use crate::error::{Error, Result};
+use crate::json;
 use crate::target::{Address, Target};
 use crate::trace::{Direction, Trace};
 
@@ -225,7 +225,7 @@ pub async fn join(mut client: Duplex, mut agent: Duplex, limit: Duration) -> Res
         tokio::select! {
             message = client.receive(), if is_client_open => match message {
                 Some(Ok(text)) => {
-                    let value: Value = serde_json::from_str(&text).unwrap_or_default();
+                    let value = json::read(text.as_bytes()).unwrap_or_default();
                     if value["method"].is_string() && !value["id"].is_null() {
                         open.insert(value["id"].to_string());
                     }
@@ -241,7 +241,7 @@ pub async fn join(mut client: Duplex, mut agent: Duplex, limit: Duration) -> Res
             },
             message = agent.receive() => match message {
                 Some(Ok(text)) => {
-                    let value: Value = serde_json::from_str(&text).unwrap_or_default();
+                    let value = json::read(text.as_bytes()).unwrap_or_default();
                     if value["method"].is_null() {
                         open.remove(&value["id"].to_string());
                     }

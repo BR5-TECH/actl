@@ -60,7 +60,7 @@ impl Engine {
 
     /// Takes one message. Returns false where the connection must end.
     async fn take(&mut self, text: &str) -> bool {
-        let Ok(value) = serde_json::from_str::<Value>(text) else {
+        let Ok(value) = actl_core::json::read(text.as_bytes()) else {
             if !self.shared.has_fault("silent-parse-error") {
                 self.send(&jsonrpc::error(&Value::Null, PARSE_ERROR, "Parse error"));
             }
@@ -394,7 +394,7 @@ impl Engine {
     async fn wait(&mut self, session: &str, answer_to: Option<&str>) -> Woken {
         loop {
             let Some(Ok(text)) = self.link.receive().await else { return Woken::Closed };
-            let value = serde_json::from_str::<Value>(&text).unwrap_or_default();
+            let value = actl_core::json::read(text.as_bytes()).unwrap_or_default();
             match Message::read(&value) {
                 Ok(Message::Response { id, result }) if id.as_str() == answer_to => {
                     return Woken::Answer(result.unwrap_or_default());

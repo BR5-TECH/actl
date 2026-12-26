@@ -11,6 +11,7 @@ pub mod duplex;
 pub mod error;
 pub mod event;
 pub mod http;
+pub mod json;
 pub mod jsonrpc;
 pub mod mock;
 pub mod protocol;

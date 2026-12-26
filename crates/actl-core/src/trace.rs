@@ -7,6 +7,7 @@ use std::time::Instant;
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::json;
 use crate::target::Secret;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -117,7 +118,7 @@ impl Trace {
     }
 
     pub fn message(&self, direction: Direction, via: &'static str, text: &str) {
-        let kind = match serde_json::from_str(text) {
+        let kind = match json::read(text.as_bytes()) {
             Ok(body) => FrameKind::Message { body },
             Err(_) => FrameKind::NotJson { text: text.to_owned() },
         };

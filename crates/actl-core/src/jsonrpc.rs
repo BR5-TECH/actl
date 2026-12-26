@@ -4,6 +4,7 @@ use serde_json::{Value, json};
 
 use crate::duplex::Duplex;
 use crate::error::{Error, Result};
+use crate::json;
 
 pub const PARSE_ERROR: i64 = -32700;
 pub const INVALID_REQUEST: i64 = -32600;
@@ -104,7 +105,7 @@ impl RpcClient {
 
     pub async fn next(&mut self) -> Result<Message> {
         let text = self.link.receive().await.ok_or_else(Error::closed)??;
-        let value: Value = serde_json::from_str(&text).map_err(|e| {
+        let value = json::read(text.as_bytes()).map_err(|e| {
             Error::protocol("not_json", format!("the agent sent text that is not JSON: {e}"))
         })?;
         Message::read(&value).map_err(|why| {
