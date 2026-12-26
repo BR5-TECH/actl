@@ -3,16 +3,16 @@
 //! Each message to the agent is a POST. The messages of the agent come on
 //! long GET streams: one for the connection and one for each session.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use actl_core::duplex::Duplex;
-use actl_core::http::{EVENT_STREAM, HttpClient, JSON, status_error};
-use actl_core::{Error, Result, Target, Trace};
+use actl_core::http::{EVENT_STREAM, HttpClient, JSON};
+use actl_core::{BoxFuture, Error, Result, Target, Trace};
 use reqwest::Method;
 use reqwest::header::ACCEPT;
 use serde_json::Value;
 use tokio::sync::mpsc;
-use tokio::task::JoinSet;
+use tokio::task::{AbortHandle, JoinSet};
 
 pub const CONNECTION_ID: &str = "Acp-Connection-Id";
 pub const SESSION_ID: &str = "Acp-Session-Id";
@@ -31,16 +31,37 @@ pub fn connect(target: &Target, trace: Trace) -> Result<Duplex> {
         events_tx,
         readers: JoinSet::new(),
         opening: Vec::new(),
+        open: HashMap::new(),
         asked: HashMap::new(),
-        sessions: Vec::new(),
+        waiting: VecDeque::new(),
+        known: HashSet::new(),
+        sessions: HashMap::new(),
+        streams: 0,
     };
     let task = tokio::spawn(link.run(out, events));
     Ok(Duplex::new(tx, rx, task))
 }
 
 enum StreamEvent {
-    Message(String),
-    Ended { session: Option<String>, error: Option<Error> },
+    Message { session: Option<String>, text: String },
+    Ended { stream: u64, session: Option<String>, error: Option<Error> },
+}
+
+struct Request {
+    session: String,
+    closes: bool,
+}
+
+/// One message for the agent, with its headers.
+struct Outgoing {
+    body: Value,
+    connection: String,
+    session: Option<String>,
+}
+
+struct SessionStream {
+    number: u64,
+    reader: AbortHandle,
 }
 
 struct Link {
@@ -52,9 +73,18 @@ struct Link {
     readers: JoinSet<()>,
     /// The ids of the requests whose answer names a new session.
     opening: Vec<Value>,
+    /// The requests of a session that have no answer yet.
+    open: HashMap<String, Request>,
     /// The session of each request of the agent, for the header of the answer.
     asked: HashMap<String, String>,
-    sessions: Vec<String>,
+    /// The messages that wait for the POST before them.
+    waiting: VecDeque<Outgoing>,
+    /// The sessions that had a stream and are not closed.
+    known: HashSet<String>,
+    /// The open stream of each session.
+    sessions: HashMap<String, SessionStream>,
+    /// Gives each stream its own number.
+    streams: u64,
 }
 
 impl Link {
@@ -63,16 +93,39 @@ impl Link {
         mut out: mpsc::UnboundedReceiver<String>,
         mut events: mpsc::UnboundedReceiver<StreamEvent>,
     ) {
+        // One POST at a time keeps the messages in order. The streams are read
+        // while it runs, so a slow answer does not hold what the agent sends.
+        let mut posting: Option<BoxFuture<'static, Result<()>>> = None;
+        let mut is_open = true;
         loop {
+            if posting.is_none() {
+                posting = self.waiting.pop_front().map(|next| self.post(next));
+            }
+            let current = async {
+                match &mut posting {
+                    Some(post) => post.await,
+                    None => std::future::pending().await,
+                }
+            };
             let done = tokio::select! {
-                text = out.recv() => match text {
-                    Some(text) => self.post(&text).await,
-                    None => break,
+                result = current => {
+                    posting = None;
+                    result
+                }
+                text = out.recv(), if is_open => match text {
+                    Some(text) => self.prepare(&text).await,
+                    None => {
+                        is_open = false;
+                        Ok(())
+                    }
                 },
-                Some(event) = events.recv() => self.take(event).await,
+                Some(event) = events.recv() => self.take(event, &mut events).await,
             };
             if let Err(error) = done {
                 let _ = self.into.send(Err(error));
+                break;
+            }
+            if !is_open && posting.is_none() && self.waiting.is_empty() {
                 break;
             }
         }
@@ -82,35 +135,54 @@ impl Link {
         }
     }
 
-    async fn post(&mut self, text: &str) -> Result<()> {
+    fn post(&self, message: Outgoing) -> BoxFuture<'static, Result<()>> {
+        let (http, url) = (self.http.clone(), self.url.clone());
+        Box::pin(async move {
+            let mut headers = vec![(CONNECTION_ID, message.connection.as_str())];
+            if let Some(session) = &message.session {
+                headers.push((SESSION_ID, session));
+            }
+            let response = http.post(&url, &message.body, JSON, &headers).await?;
+            let status = response.status();
+            let answer = http.text(response).await?;
+            if status.is_success() { Ok(()) } else { Err(http.refused(status, &answer)) }
+        })
+    }
+
+    /// Finds the session of a message, opens the stream that it needs, and puts
+    /// it in the queue.
+    async fn prepare(&mut self, text: &str) -> Result<()> {
         let body: Value = serde_json::from_str(text)
             .map_err(|_| Error::usage("not_json", "this transport sends only JSON"))?;
         let Some(connection) = self.connection.clone() else {
             return self.initialize(&body).await;
         };
         let method = body["method"].as_str().unwrap_or_default();
+        let id = &body["id"];
         let session = match body["params"]["sessionId"].as_str() {
             Some(session) => Some(session.to_owned()),
-            None if method.is_empty() => self.asked.remove(&body["id"].to_string()),
+            None if method.is_empty() => self.asked.remove(&id.to_string()),
             None => None,
         };
         if method == "session/new" {
-            self.opening.push(body["id"].clone());
+            self.opening.push(id.clone());
         }
-        // The history of a session comes on its stream, so the stream is first.
         if let Some(session) = &session
-            && matches!(method, "session/load" | "session/resume")
+            && !method.is_empty()
+            && !id.is_null()
         {
-            self.listen(Some(session.clone())).await?;
+            // The history of a session comes on its stream, so the stream is
+            // first. A stream that the server ended opens again.
+            let loads = matches!(method, "session/load" | "session/resume");
+            if loads || self.known.contains(session) {
+                self.listen(Some(session.clone())).await?;
+            }
+            let closes = matches!(method, "session/close" | "session/delete");
+            let request = Request { session: session.clone(), closes };
+            self.open.insert(id.to_string(), request);
         }
-        let mut headers = vec![(CONNECTION_ID, connection.as_str())];
-        if let Some(session) = &session {
-            headers.push((SESSION_ID, session));
-        }
-        let response = self.http.post(&self.url, &body, JSON, &headers).await?;
-        let status = response.status();
-        let answer = self.http.text(response).await?;
-        if status.is_success() { Ok(()) } else { Err(status_error(status, &answer)) }
+        self.waiting.push_back(Outgoing { body, connection, session });
+        Ok(())
     }
 
     /// The first POST. Its answer holds the result and the id of the connection.
@@ -121,7 +193,7 @@ impl Link {
         let id = id.map(str::to_owned);
         let answer = self.http.text(response).await?;
         if !status.is_success() {
-            return Err(status_error(status, &answer));
+            return Err(self.http.refused(status, &answer));
         }
         let refused = serde_json::from_str::<Value>(&answer).is_ok_and(|a| a["error"].is_object());
         if !refused {
@@ -137,34 +209,69 @@ impl Link {
         Ok(())
     }
 
-    async fn take(&mut self, event: StreamEvent) -> Result<()> {
+    async fn take(
+        &mut self,
+        event: StreamEvent,
+        more: &mut mpsc::UnboundedReceiver<StreamEvent>,
+    ) -> Result<()> {
         match event {
-            StreamEvent::Message(text) => {
+            StreamEvent::Message { session, text } => {
                 if let Ok(message) = serde_json::from_str::<Value>(&text) {
-                    self.look(&message).await?;
+                    self.look(&message, session).await?;
                 }
                 let _ = self.into.send(Ok(text));
                 Ok(())
             }
             StreamEvent::Ended { error: Some(error), .. } => Err(error),
-            // The stream of a session ends when the session is closed. Without
-            // the stream of the connection, nothing more can come.
-            StreamEvent::Ended { session: None, .. } => Err(Error::closed()),
-            StreamEvent::Ended { session: Some(session), .. } => {
-                self.sessions.retain(|s| *s != session);
+            // Without the stream of the connection, nothing more can come. What
+            // is here already still counts.
+            StreamEvent::Ended { session: None, .. } => {
+                while let Ok(event) = more.try_recv() {
+                    if let StreamEvent::Message { text, .. } = event {
+                        let _ = self.into.send(Ok(text));
+                    }
+                }
+                Err(Error::closed())
+            }
+            StreamEvent::Ended { session: Some(session), stream, .. } => {
+                // A newer stream of the same session can be open already.
+                if self.sessions.get(&session).is_none_or(|s| s.number != stream) {
+                    return Ok(());
+                }
+                self.sessions.remove(&session);
+                // A server does not send again what a client missed, so the
+                // answer to an open request is lost.
+                let is_lost = |r: &Request| r.session == session && !r.closes;
+                if self.open.values().any(is_lost) {
+                    return Err(Error::transport(
+                        "stream_closed",
+                        "the server ended the stream of the session before the answer",
+                    ));
+                }
                 Ok(())
             }
         }
     }
 
-    /// Finds the sessions that a message opens or belongs to.
-    async fn look(&mut self, message: &Value) -> Result<()> {
+    /// Finds the sessions that a message opens, closes or belongs to. `from` is
+    /// the session of the stream that carried it.
+    async fn look(&mut self, message: &Value, from: Option<String>) -> Result<()> {
         let id = &message["id"];
         if message["method"].is_string() {
-            if let Some(session) = message["params"]["sessionId"].as_str()
-                && !id.is_null()
-            {
-                self.asked.insert(id.to_string(), session.to_owned());
+            let session = message["params"]["sessionId"].as_str().map(str::to_owned).or(from);
+            if let Some(session) = session.filter(|_| !id.is_null()) {
+                self.asked.insert(id.to_string(), session);
+            }
+            return Ok(());
+        }
+        if let Some(request) = self.open.remove(&id.to_string()) {
+            // A server can leave the stream of a closed session open and send
+            // nothing more on it. A later resume must open a new one.
+            if request.closes && message["error"].is_null() {
+                self.known.remove(&request.session);
+                if let Some(stream) = self.sessions.remove(&request.session) {
+                    stream.reader.abort();
+                }
             }
         } else if let Some(place) = self.opening.iter().position(|o| o == id) {
             self.opening.remove(place);
@@ -177,11 +284,8 @@ impl Link {
 
     /// Opens a stream and waits for its first line, so no later message is lost.
     async fn listen(&mut self, session: Option<String>) -> Result<()> {
-        if let Some(session) = &session {
-            if self.sessions.contains(session) {
-                return Ok(());
-            }
-            self.sessions.push(session.clone());
+        if session.as_ref().is_some_and(|session| self.sessions.contains_key(session)) {
+            return Ok(());
         }
         let connection = self.connection.as_deref().unwrap_or_default();
         let mut request = self
@@ -196,15 +300,24 @@ impl Link {
         if !response.status().is_success() {
             let status = response.status();
             let body = self.http.text(response).await?;
-            return Err(status_error(status, &body));
+            return Err(self.http.refused(status, &body));
         }
         let mut events = self.http.events(response);
         let to = self.events_tx.clone();
-        self.readers.spawn(async move {
+        self.streams += 1;
+        let stream = self.streams;
+        let key = session.clone();
+        let reader = self.readers.spawn(async move {
             let error = loop {
                 match events.next().await {
                     Ok(Some(event)) => {
-                        if to.send(StreamEvent::Message(event.data)).is_err() {
+                        if to
+                            .send(StreamEvent::Message {
+                                session: session.clone(),
+                                text: event.data,
+                            })
+                            .is_err()
+                        {
                             return;
                         }
                     }
@@ -212,8 +325,16 @@ impl Link {
                     Err(error) => break Some(error),
                 }
             };
-            let _ = to.send(StreamEvent::Ended { session, error });
+            let _ = to.send(StreamEvent::Ended { stream, session, error });
         });
+        if let Some(session) = key {
+            self.known.insert(session.clone());
+            self.sessions.insert(session, SessionStream { number: stream, reader });
+        }
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "http_link_tests.rs"]
+mod tests;

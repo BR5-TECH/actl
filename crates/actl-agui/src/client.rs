@@ -1,9 +1,10 @@
 //! The client side of one AG-UI agent. Each prompt is one run, and the client
 //! holds the conversation.
 
+use std::collections::HashSet;
 use std::time::Duration;
 
-use actl_core::http::{EVENT_STREAM, HttpClient, content_type, status_error};
+use actl_core::http::{EVENT_STREAM, HttpClient, content_type};
 use actl_core::{
     Agent, ClientOptions, Error, Event, FrontendTool, Outcome, QuestionKind, QuestionOption,
     Result, Target, ToolStatus, Trace, TurnControl, async_trait,
@@ -29,14 +30,6 @@ pub struct AgUiAgent {
     tools: Vec<FrontendTool>,
     /// The questions of the last run. The next prompt answers them.
     interrupts: Vec<Value>,
-    /// Calls of client tools that have no answer yet.
-    pending: Vec<String>,
-}
-
-/// How one run ended.
-struct RunEnd {
-    event: Value,
-    pending: Vec<String>,
 }
 
 impl AgUiAgent {
@@ -57,7 +50,6 @@ impl AgUiAgent {
             conversation: Conversation { messages: Vec::new(), state: options.state.clone() },
             tools: options.tools.clone(),
             interrupts: Vec::new(),
-            pending: Vec::new(),
         })
     }
 
@@ -66,18 +58,17 @@ impl AgUiAgent {
     }
 
     /// Sends one run and reads its events to the end of the stream.
-    async fn run(
-        &mut self,
-        input: &Value,
-        control: &mut TurnControl<'_>,
-    ) -> Result<Option<RunEnd>> {
+    async fn run(&mut self, input: &Value, control: &mut TurnControl<'_>) -> Result<Option<Value>> {
         let run = input["runId"].clone();
         let cancel = control.cancel.clone();
-        let response = self.http.post(&self.url, input, EVENT_STREAM, &[]).await?;
+        let response = tokio::select! {
+            response = self.http.post(&self.url, input, EVENT_STREAM, &[]) => response?,
+            () = cancel.cancelled() => return Ok(None),
+        };
         let status = response.status();
         if !status.is_success() {
             let body = self.http.text(response).await?;
-            return Err(status_error(status, &body));
+            return Err(self.http.refused(status, &body));
         }
         let kind = content_type(&response);
         if kind != EVENT_STREAM {
@@ -88,7 +79,7 @@ impl AgUiAgent {
         }
         let mut events = self.http.events(response);
         let mut pipeline = Pipeline::new(self.version, std::mem::take(&mut self.conversation));
-        let mut view = View::default();
+        let mut warned = HashSet::new();
         let mut end = None;
         let result = loop {
             let is_over = pipeline.is_over();
@@ -107,6 +98,11 @@ impl AgUiAgent {
             let event = match next {
                 Ok(Some(event)) => event,
                 Ok(None) => break Ok(end.take()),
+                // The run is over, so only the end of the connection is wrong.
+                Err(error) if end.is_some() => {
+                    control.emit(Event::warning("lost_after_end", error.message));
+                    break Ok(end.take());
+                }
                 Err(error) => break Err(error),
             };
             let value = match serde_json::from_str(&event.data) {
@@ -121,19 +117,21 @@ impl AgUiAgent {
                 Err(error) => break Err(error),
             };
             for (code, message) in step.warnings {
-                control.emit(Event::Warning { code, message });
+                // One mistake of an agent can come with each event.
+                if warned.insert(message.clone()) {
+                    control.emit(Event::Warning { code, message });
+                }
             }
             for event in step.events {
-                view.show(&event, &pipeline.conversation, control);
+                show(&event, &pipeline.conversation, control);
                 if matches!(field(&event, "type"), "RUN_FINISHED" | "RUN_ERROR") {
                     // A stream can start with old runs of the thread, so the last
                     // end is the one of this run.
-                    let pending = view.take_pending();
-                    end = Some(RunEnd { event, pending });
+                    end = Some(event);
                 }
             }
         };
-        if let Ok(Some(RunEnd { event, .. })) = &result
+        if let Ok(Some(event)) = &result
             && event["type"] == "RUN_FINISHED"
             && event["runId"] != run
         {
@@ -158,32 +156,32 @@ impl AgUiAgent {
         }
     }
 
-    /// Answers the open calls of client tools. Returns false where one of them
-    /// has no result.
-    fn answer_tools(&mut self, pending: &[String]) -> bool {
-        let mut all = true;
-        for id in pending {
-            let calls = self.conversation.messages.iter();
-            let name = calls
-                .filter_map(|m| m["toolCalls"].as_array())
-                .flatten()
-                .find(|call| call["id"] == id.as_str())
-                .map(|call| field(&call["function"], "name").to_owned())
-                .unwrap_or_default();
-            let tool = self.tools.iter().find(|t| t.name == name);
-            match tool.and_then(|t| t.result.clone()) {
-                Some(result) => self.conversation.messages.push(tool_message(id, &result, None)),
-                None => {
-                    all = false;
-                    self.pending.push(id.clone());
-                }
-            }
-        }
-        all
+    /// The calls with no result, as their ids and names, in order.
+    fn open_calls(&self) -> Vec<(String, String)> {
+        let messages = &self.conversation.messages;
+        let has_result = |id: &str| messages.iter().any(|m| m["toolCallId"] == id);
+        let calls = messages.iter().filter_map(|m| m["toolCalls"].as_array()).flatten();
+        calls
+            .map(|call| (field(call, "id"), field(&call["function"], "name")))
+            .filter(|(id, _)| !has_result(id))
+            .map(|(id, name)| (id.to_owned(), name.to_owned()))
+            .collect()
     }
 
-    fn end(&mut self, end: &RunEnd, control: &mut TurnControl<'_>) {
-        let event = &end.event;
+    /// Answers the open calls of client tools. Returns true where there was one
+    /// and all of them have a result.
+    fn answer_tools(&mut self) -> bool {
+        let calls = self.open_calls();
+        for (id, name) in &calls {
+            let tool = self.tools.iter().find(|t| t.name == *name);
+            if let Some(result) = tool.and_then(|t| t.result.clone()) {
+                self.conversation.messages.push(tool_message(id, &result, None));
+            }
+        }
+        !calls.is_empty() && self.open_calls().is_empty()
+    }
+
+    fn end(&mut self, event: &Value, control: &mut TurnControl<'_>) {
         if event["type"] == "RUN_ERROR" {
             let message = field(event, "message").to_owned();
             control.emit(Event::ended(Outcome::Failed, Some(message)));
@@ -201,10 +199,11 @@ impl AgUiAgent {
                 control.emit(question(interrupt));
             }
         }
-        if !self.pending.is_empty() {
+        let open = self.open_calls().len();
+        if open > 0 && outcome == Outcome::Completed {
             control.emit(Event::warning(
                 "tool_not_answered",
-                format!("{} tool calls wait for a result of the client", self.pending.len()),
+                format!("{open} tool calls wait for a result of the client"),
             ));
         }
         let detail = event["outcome"]["type"].as_str().unwrap_or("success");
@@ -311,80 +310,65 @@ fn question(interrupt: &Value) -> Event {
     }
 }
 
-/// Maps the events of the protocol to the neutral ones.
-#[derive(Default)]
-struct View {
-    /// The calls of this run that have no result yet, in order.
-    calls: Vec<String>,
-}
-
-impl View {
-    fn take_pending(&mut self) -> Vec<String> {
-        std::mem::take(&mut self.calls)
-    }
-
-    fn show(&mut self, event: &Value, now: &Conversation, control: &mut TurnControl<'_>) {
-        let text = |name: &str| field(event, name).to_owned();
-        let tool = |status| Event::Tool {
-            id: text("toolCallId"),
-            name: None,
-            status,
-            input: None,
-            output: None,
-            error: None,
-        };
-        let shown = match field(event, "type") {
-            "TEXT_MESSAGE_CONTENT" => {
-                let id = text("messageId");
-                let message = now.messages.iter().find(|m| m["id"] == id.as_str());
-                if message.is_some_and(|m| m["role"] != "assistant") {
-                    return;
-                }
-                Event::Text { id, delta: text("delta") }
+/// Maps an event of the protocol to a neutral one.
+fn show(event: &Value, now: &Conversation, control: &mut TurnControl<'_>) {
+    let text = |name: &str| field(event, name).to_owned();
+    let tool = |status| Event::Tool {
+        id: text("toolCallId"),
+        name: None,
+        status,
+        input: None,
+        output: None,
+        error: None,
+    };
+    let shown = match field(event, "type") {
+        "TEXT_MESSAGE_CONTENT" => {
+            let id = text("messageId");
+            let message = now.messages.iter().find(|m| m["id"] == id.as_str());
+            if message.is_some_and(|m| m["role"] != "assistant") {
+                return;
             }
-            "REASONING_MESSAGE_CONTENT" => {
-                Event::Thought { id: text("messageId"), delta: text("delta") }
+            Event::Text { id, delta: text("delta") }
+        }
+        "REASONING_MESSAGE_CONTENT" => {
+            Event::Thought { id: text("messageId"), delta: text("delta") }
+        }
+        "TOOL_CALL_START" => {
+            let mut started = tool(ToolStatus::Running);
+            if let Event::Tool { name, .. } = &mut started {
+                *name = Some(text("toolCallName"));
             }
-            "TOOL_CALL_START" => {
-                self.calls.push(text("toolCallId"));
-                let mut started = tool(ToolStatus::Running);
-                if let Event::Tool { name, .. } = &mut started {
-                    *name = Some(text("toolCallName"));
-                }
-                started
+            started
+        }
+        "TOOL_CALL_END" => {
+            let calls = now.messages.iter().filter_map(|m| m["toolCalls"].as_array());
+            let call = calls.flatten().find(|c| c["id"] == event["toolCallId"]);
+            let arguments = call.map(|c| field(&c["function"], "arguments")).unwrap_or_default();
+            let mut called = tool(ToolStatus::Running);
+            if let Event::Tool { input, .. } = &mut called {
+                let parsed = serde_json::from_str(arguments);
+                *input = Some(parsed.unwrap_or_else(|_| json!(arguments)));
             }
-            "TOOL_CALL_END" => {
-                let calls = now.messages.iter().filter_map(|m| m["toolCalls"].as_array());
-                let call = calls.flatten().find(|c| c["id"] == event["toolCallId"]);
-                let arguments =
-                    call.map(|c| field(&c["function"], "arguments")).unwrap_or_default();
-                let mut called = tool(ToolStatus::Running);
-                if let Event::Tool { input, .. } = &mut called {
-                    let parsed = serde_json::from_str(arguments);
-                    *input = Some(parsed.unwrap_or_else(|_| json!(arguments)));
-                }
-                called
+            called
+        }
+        "TOOL_CALL_RESULT" => {
+            let failed = event["error"].is_string();
+            let mut ended = tool(if failed { ToolStatus::Failed } else { ToolStatus::Done });
+            if let Event::Tool { output, error, .. } = &mut ended {
+                *output = Some(event["content"].clone());
+                *error = event["error"].as_str().map(str::to_owned);
             }
-            "TOOL_CALL_RESULT" => {
-                self.calls.retain(|id| event["toolCallId"] != id.as_str());
-                let failed = event["error"].is_string();
-                let mut ended = tool(if failed { ToolStatus::Failed } else { ToolStatus::Done });
-                if let Event::Tool { output, error, .. } = &mut ended {
-                    *output = Some(event["content"].clone());
-                    *error = event["error"].as_str().map(str::to_owned);
-                }
-                ended
-            }
-            "STATE_SNAPSHOT" | "STATE_DELTA" => {
-                Event::State { value: now.state.clone().unwrap_or_default() }
-            }
-            "CUSTOM" | "RAW" | "ACTIVITY_SNAPSHOT" | "ACTIVITY_DELTA" | "STEP_STARTED"
-            | "STEP_FINISHED" | "SUBAGENT_STARTED" | "SUBAGENT_FINISHED" | "SUBAGENT_ERROR"
-            | "MESSAGES_SNAPSHOT" => Event::Other { name: text("type"), value: event.clone() },
-            _ => return,
-        };
-        control.emit(shown);
-    }
+            ended
+        }
+        "STATE_SNAPSHOT" | "STATE_DELTA" => {
+            Event::State { value: now.state.clone().unwrap_or_default() }
+        }
+        "CUSTOM" | "RAW" | "ACTIVITY_SNAPSHOT" | "ACTIVITY_DELTA" | "STEP_STARTED"
+        | "STEP_FINISHED" | "SUBAGENT_STARTED" | "SUBAGENT_FINISHED" | "SUBAGENT_ERROR"
+        | "MESSAGES_SNAPSHOT" => Event::Other { name: text("type"), value: event.clone() },
+        _ => return,
+    };
+    control.emit(shown);
 }
 
 #[async_trait]
@@ -412,28 +396,28 @@ impl Agent for AgUiAgent {
             .thread
             .clone()
             .ok_or_else(|| Error::usage("no_session", "open a session before the prompt"))?;
-        // A thread cannot continue with an open call.
-        for id in std::mem::take(&mut self.pending) {
-            let why = "the client has no result for this tool";
-            self.conversation.messages.push(tool_message(&id, why, Some(why)));
-        }
         let mut resume = self.take_resume(text);
         if resume.is_empty() {
+            // A thread cannot continue with an open call. After an error or a
+            // cancel, a call of the agent can be open too.
+            for (id, _) in self.open_calls() {
+                let why = "the client has no result for this tool";
+                self.conversation.messages.push(tool_message(&id, why, Some(why)));
+            }
             self.conversation.messages.push(user_message(text));
         }
         control.emit(Event::Started);
         for _ in 0..MAX_RUNS {
             let input = self.input(&thread, std::mem::take(&mut resume));
-            let Some(end) = self.run(&input, control).await? else {
+            let Some(event) = self.run(&input, control).await? else {
                 let why = "the client closed the stream".to_owned();
                 control.emit(Event::ended(Outcome::Cancelled, Some(why)));
                 return Ok(());
             };
-            let succeeded = end.event["type"] == "RUN_FINISHED"
-                && matches!(end.event["outcome"]["type"].as_str(), None | Some("success"));
-            let answered = succeeded && !end.pending.is_empty() && self.answer_tools(&end.pending);
-            if !answered {
-                self.end(&end, control);
+            let succeeded = event["type"] == "RUN_FINISHED"
+                && matches!(event["outcome"]["type"].as_str(), None | Some("success"));
+            if !(succeeded && self.answer_tools()) {
+                self.end(&event, control);
                 return Ok(());
             }
         }
@@ -450,7 +434,7 @@ impl Agent for AgUiAgent {
         let status = response.status();
         if !status.is_success() {
             let body = self.http.text(response).await?;
-            return Err(status_error(status, &body));
+            return Err(self.http.refused(status, &body));
         }
         let mut stream = self.http.events(response);
         let mut events = Vec::new();
@@ -468,3 +452,7 @@ impl Agent for AgUiAgent {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "client_tests.rs"]
+mod tests;

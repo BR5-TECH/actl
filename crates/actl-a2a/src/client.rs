@@ -1,6 +1,6 @@
 //! The client side of one A2A agent.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use actl_core::http::HttpClient;
@@ -48,12 +48,17 @@ impl A2aAgent {
     /// Reads events to the end of the turn. Returns false where the stream
     /// closed before it.
     async fn follow(&self, op: Op, params: &Value, turn: &mut Turn<'_, '_>) -> Result<bool> {
-        let open = self.channel.stream(op, params);
-        let mut stream = open.await?;
+        let mut stream = tokio::select! {
+            stream = self.channel.stream(op, params) => stream?,
+            () = turn.wants_cancel() => return Ok(turn.leave()),
+        };
         loop {
             let event = tokio::select! {
                 event = stream.next() => event?,
                 () = turn.wants_cancel() => {
+                    if turn.task.is_none() {
+                        return Ok(turn.leave());
+                    }
                     self.cancel(turn).await?;
                     continue;
                 }
@@ -102,8 +107,12 @@ struct Turn<'a, 'c> {
     task: Option<String>,
     context: Option<String>,
     state: Option<String>,
-    /// The messages and artifacts that a snapshot must not show again.
+    /// The messages that a snapshot must not show again.
     shown: HashSet<String>,
+    /// The text of each artifact, to see what a snapshot adds.
+    artifacts: HashMap<String, String>,
+    /// True where the client went away before the agent named a task.
+    has_left: bool,
     is_message: bool,
     cancel_sent: bool,
     /// The text of the last status, for the reason of a failure.
@@ -112,10 +121,15 @@ struct Turn<'a, 'c> {
 }
 
 impl Turn<'_, '_> {
-    /// Waits for the cancel of the user. It needs the id of the task.
+    /// Ends the turn where there is no task to cancel.
+    fn leave(&mut self) -> bool {
+        self.has_left = true;
+        true
+    }
+
+    /// Waits for the cancel of the user, one time.
     fn wants_cancel(&self) -> impl Future<Output = ()> + Send + use<> {
-        let can = !self.cancel_sent && self.task.is_some();
-        let token = can.then(|| self.control.cancel.clone());
+        let token = (!self.cancel_sent).then(|| self.control.cancel.clone());
         async move {
             match token {
                 Some(token) => token.cancelled().await,
@@ -147,8 +161,8 @@ impl Turn<'_, '_> {
                 self.task = text("id").or(self.task.take());
                 let artifacts = body["artifacts"].as_array().cloned().unwrap_or_default();
                 for artifact in artifacts {
-                    let id = artifact["artifactId"].to_string();
-                    if !self.shown.contains(&id) {
+                    let id = artifact["artifactId"].as_str().unwrap_or_default();
+                    if self.artifacts.get(id) != Some(&parts_text(&artifact)) {
                         self.artifact(&artifact, false);
                     }
                 }
@@ -204,18 +218,29 @@ impl Turn<'_, '_> {
     }
 
     fn artifact(&mut self, artifact: &Value, append: bool) {
-        self.shown.insert(artifact["artifactId"].to_string());
+        let id = artifact["artifactId"].as_str().unwrap_or_default().to_owned();
+        let text = parts_text(artifact);
+        let known = self.artifacts.entry(id.clone()).or_default();
+        if !append {
+            known.clear();
+        }
+        known.push_str(&text);
         let parts = artifact["parts"].as_array().map(Vec::as_slice).unwrap_or_default();
         self.control.emit(Event::Artifact {
-            id: artifact["artifactId"].as_str().unwrap_or_default().to_owned(),
+            id,
             name: artifact["name"].as_str().map(str::to_owned),
             append,
-            text: parts_text(artifact),
+            text,
             data: parts.iter().find_map(|p| p.get("data")).cloned(),
         });
     }
 
     fn end(&mut self) {
+        if self.has_left {
+            let why = "the client left before the agent named a task".to_owned();
+            self.control.emit(Event::ended(Outcome::Cancelled, Some(why)));
+            return;
+        }
         let state = self.state.clone().unwrap_or_default();
         let outcome = match state.as_str() {
             "TASK_STATE_FAILED" => Outcome::Failed,
@@ -299,6 +324,8 @@ impl Agent for A2aAgent {
             context: None,
             state: None,
             shown: HashSet::new(),
+            artifacts: HashMap::new(),
+            has_left: false,
             is_message: false,
             cancel_sent: false,
             last_text: None,
@@ -318,13 +345,20 @@ impl Agent for A2aAgent {
                 Err(error) => Err(error),
             }
         } else {
-            let sent = self.channel.call(Op::SendMessage, &params).await;
+            let sent = tokio::select! {
+                sent = self.channel.call(Op::SendMessage, &params) => Some(sent),
+                () = turn.wants_cancel() => None,
+            };
             match sent {
-                Ok(result) => {
+                Some(Ok(result)) => {
                     turn.take(&result);
                     self.poll(&mut turn).await
                 }
-                Err(error) => Err(error),
+                Some(Err(error)) => Err(error),
+                None => {
+                    turn.leave();
+                    Ok(())
+                }
             }
         };
         match result {
@@ -374,3 +408,7 @@ impl Agent for A2aAgent {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "client_tests.rs"]
+mod tests;

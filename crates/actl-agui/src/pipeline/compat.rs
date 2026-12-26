@@ -11,10 +11,17 @@ const NULL_FIELDS: &[(&str, &str)] = &[
     ("RUN_STARTED", "parentRunId"),
     ("RUN_STARTED", "input"),
     ("RUN_FINISHED", "result"),
+    ("RUN_FINISHED", "outcome"),
+    ("TOOL_CALL_START", "parentMessageId"),
+    ("TOOL_CALL_CHUNK", "parentMessageId"),
     ("RUN_ERROR", "usage"),
     ("SUBAGENT_FINISHED", "result"),
     ("TOOL_CALL_RESULT", "role"),
 ];
+
+/// Fields of a `usage` entry that an old agent sent as null.
+const NULL_COUNTS: &[&str] =
+    &["provider", "reasoningTokens", "cachedInputTokens", "cacheWriteInputTokens"];
 
 /// The thought that the old events never named.
 const THOUGHT: &str = "thinking";
@@ -28,6 +35,18 @@ pub fn translate(mut event: Value, step: &mut Step) -> Option<Value> {
             if (*on == "*" || *on == kind) && map.get(*name).is_some_and(Value::is_null) {
                 map.shift_remove(*name);
                 step.warn("null_field", format!("{kind} has {name}: null. It must be absent"));
+            }
+        }
+    }
+    if kind == "RUN_FINISHED" || kind == "RUN_ERROR" {
+        let usage = event.get_mut("usage").and_then(Value::as_array_mut);
+        let entries = usage.into_iter().flatten();
+        for entry in entries.filter_map(Value::as_object_mut) {
+            for name in NULL_COUNTS {
+                if entry.get(*name).is_some_and(Value::is_null) {
+                    entry.shift_remove(*name);
+                    step.warn("null_field", format!("{kind} has {name}: null in `usage`"));
+                }
             }
         }
     }

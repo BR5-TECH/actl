@@ -1,6 +1,6 @@
 //! Reads the card of an agent and selects one of its addresses.
 
-use actl_core::http::{HttpClient, JSON, status_error};
+use actl_core::http::{HttpClient, JSON};
 use actl_core::{ClientOptions, Error, Result, Target};
 use reqwest::header::ACCEPT;
 use reqwest::{Method, Url};
@@ -26,7 +26,8 @@ pub async fn read(http: &HttpClient, url: &str, version: &str) -> Result<Value> 
     let status = response.status();
     if !status.is_success() {
         let body = http.text(response).await?;
-        return Err(status_error(status, &body)
+        return Err(http
+            .refused(status, &body)
             .hint(format!("An A2A agent serves its card at {WELL_KNOWN}. Read it at {url}.")));
     }
     http.json(response).await

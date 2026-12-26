@@ -1,6 +1,6 @@
 //! Checks of the input that the agent takes and refuses.
 
-use actl_core::http::{EVENT_STREAM, HttpClient, JSON, content_type, status_error};
+use actl_core::http::{EVENT_STREAM, HttpClient, JSON, content_type};
 use actl_core::{CheckContext, Error, Result, Target, Trace, Verdict};
 use reqwest::header::{ACCEPT, CONTENT_TYPE};
 use reqwest::{Method, Response};
@@ -34,7 +34,7 @@ impl<'a> Sender<'a> {
         let status = response.status();
         if !status.is_success() {
             let body = self.context.limit(self.http.text(response)).await?;
-            return Err(status_error(status, &body));
+            return Err(self.http.refused(status, &body));
         }
         let mut events = self.http.events(response);
         while let Some(event) = self.context.limit(events.next()).await? {

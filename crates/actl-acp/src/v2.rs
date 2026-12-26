@@ -72,6 +72,9 @@ impl Dialect for V2 {
                     state.active = true;
                     Vec::new()
                 }
+                // A session can report that it is idle after it opens. That is no
+                // end of a turn: nothing ran, and there is no stop reason.
+                Some("idle") if !state.active && update["stopReason"].is_null() => Vec::new(),
                 Some("idle") => {
                     let (outcome, reason) = dialect::stop_reason(update["stopReason"].as_str());
                     let detail = match outcome {

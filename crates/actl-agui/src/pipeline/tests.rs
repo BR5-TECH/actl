@@ -200,3 +200,95 @@ fn chunks_with_no_owner_need_one_open_stream() {
     pipeline.take(chunk(Some("b"), Some("2"))).unwrap();
     assert_eq!(pipeline.take(chunk(None, None)).unwrap_err().code, "stream_violation");
 }
+
+/// Runs events and gives the types that come out, or the error.
+fn types(events: &[Value]) -> std::result::Result<Vec<String>, String> {
+    let mut pipeline = Pipeline::new("1.0", Conversation::default());
+    let start = json!({ "type": "RUN_STARTED", "threadId": "t", "runId": "r" });
+    let mut out = Vec::new();
+    for event in std::iter::once(&start).chain(events) {
+        let step = pipeline.take(event.clone()).map_err(|e| e.message)?;
+        out.extend(step.events.iter().map(|e| field(e, "type").to_owned()));
+    }
+    Ok(out.split_off(1))
+}
+
+/// Each owner has its own lane, so an event closes the chunks of one owner alone.
+#[test]
+fn an_event_closes_the_chunks_of_its_own_lane() {
+    let text = |owner: &str, id: &str| {
+        let mut chunk = json!({ "type": "TEXT_MESSAGE_CHUNK", "messageId": id, "delta": "x" });
+        if !owner.is_empty() {
+            chunk["subagentRunId"] = json!(owner);
+        }
+        chunk
+    };
+    let tool = json!({ "type": "TOOL_CALL_CHUNK", "toolCallId": "c", "toolCallName": "n",
+                       "subagentRunId": "a" });
+    let begin = |id: &str| json!({ "type": "SUBAGENT_STARTED", "subagentRunId": id, "name": id });
+    let finish = |id: &str| json!({ "type": "SUBAGENT_FINISHED", "subagentRunId": id });
+    let opened = ["TEXT_MESSAGE_START", "TEXT_MESSAGE_CONTENT"];
+    let cases: [(&str, Vec<Value>, &[&str]); 3] = [
+        (
+            "a tool of `a` closes the text of `a`, and not the one of the agent",
+            vec![text("", "1"), text("a", "2"), tool],
+            &["TEXT_MESSAGE_END", "TOOL_CALL_START"],
+        ),
+        (
+            "the end of `a` leaves the text of `b` open",
+            vec![begin("a"), begin("b"), text("a", "1"), text("b", "2"), finish("a")],
+            &["TEXT_MESSAGE_END", "SUBAGENT_FINISHED"],
+        ),
+        (
+            "content with no owner belongs to the owner of its message",
+            vec![
+                json!({ "type": "TEXT_MESSAGE_START", "messageId": "1", "subagentRunId": "a" }),
+                text("", "2"),
+                json!({ "type": "TEXT_MESSAGE_CONTENT", "messageId": "1", "delta": "x" }),
+            ],
+            &["TEXT_MESSAGE_CONTENT"],
+        ),
+    ];
+    for (what, events, last) in cases {
+        let before = types(&events[..events.len() - 1]).unwrap();
+        assert!(before.ends_with(&opened.map(str::to_owned)), "{what}: {before:?}");
+        let all = types(&events).unwrap();
+        assert_eq!(all[before.len()..], *last, "{what}");
+    }
+}
+
+#[test]
+fn a_subagent_names_a_parent_that_exists() {
+    let child = |parent: &str| {
+        json!({ "type": "SUBAGENT_STARTED", "subagentRunId": "b", "name": "b",
+                "parentSubagentRunId": parent })
+    };
+    let parent = json!({ "type": "SUBAGENT_STARTED", "subagentRunId": "a", "name": "a" });
+    assert!(types(&[parent.clone(), child("a")]).is_ok());
+    assert!(types(&[parent, child("x")]).unwrap_err().contains("never started"));
+}
+
+#[test]
+fn the_null_fields_of_old_agents_go_away() {
+    let finished = json!({ "type": "RUN_FINISHED", "threadId": "t", "runId": "r", "outcome": null,
+        "result": null, "usage": [{ "model": "m", "inputTokens": 1, "reasoningTokens": null }] });
+    let call = json!({ "type": "TOOL_CALL_START", "toolCallId": "c", "toolCallName": "n",
+                       "parentMessageId": null });
+    let end = json!({ "type": "TOOL_CALL_END", "toolCallId": "c" });
+    let mut pipeline = Pipeline::new("1.0", Conversation::default());
+    let start = json!({ "type": "RUN_STARTED", "threadId": "t", "runId": "r", "input": null });
+    let mut warnings = Vec::new();
+    for event in [start, call, end, finished] {
+        warnings.extend(pipeline.take(event).unwrap().warnings);
+    }
+    assert!(pipeline.is_over());
+    assert_eq!(warnings.len(), 5, "{warnings:?}");
+    assert!(warnings.iter().all(|(code, _)| *code == "null_field"));
+}
+
+#[test]
+fn an_event_with_a_required_value_that_is_new_is_dropped() {
+    let event = json!({ "type": "REASONING_ENCRYPTED_VALUE", "subtype": "future",
+                        "entityId": "e", "encryptedValue": "x" });
+    assert_eq!(types(&[event]), Ok(Vec::new()));
+}

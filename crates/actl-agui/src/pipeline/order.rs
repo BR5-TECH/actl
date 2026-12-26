@@ -67,6 +67,15 @@ impl Order {
             "STEP_FINISHED" => self.close_step(event)?,
             "SUBAGENT_STARTED" => {
                 let id = field(event, "subagentRunId");
+                let parent = event["parentSubagentRunId"].as_str();
+                if let Some(parent) = parent
+                    && !self.subagents.contains(parent)
+                    && !self.ended.contains(parent)
+                {
+                    return Err(violation(format!(
+                        "the subagent '{id}' names the parent '{parent}', which never started"
+                    )));
+                }
                 if self.ended.contains(id) || !self.subagents.insert(id.to_owned()) {
                     return Err(violation(format!("the subagent '{id}' was already started")));
                 }

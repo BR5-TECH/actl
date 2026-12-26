@@ -118,7 +118,8 @@ impl Agent {
             }
         };
         let record = tasks.records.get_mut(&id).expect("the task is known");
-        record.player.begin(&text);
+        let message_id = message["messageId"].as_str().unwrap_or_default();
+        record.player.begin_with_id(&text, message_id);
         record.changed = count;
         record.settled.send_replace(false);
         record.task["status"]["state"] = json!("TASK_STATE_SUBMITTED");

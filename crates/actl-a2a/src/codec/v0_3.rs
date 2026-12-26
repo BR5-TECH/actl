@@ -85,8 +85,10 @@ impl Codec for V0_3 {
     }
 
     fn result_out(&self, op: Op, result: &Value, binding: Binding) -> Value {
-        if op == Op::GetTask || op == Op::CancelTask {
-            return self.task_out(result, binding);
+        match op {
+            Op::GetTask | Op::CancelTask => return self.task_out(result, binding),
+            Op::ListTasks | Op::ListPushConfigs | Op::GetExtendedCard => return result.clone(),
+            _ => {}
         }
         let Some((name, inner)) = result.as_object().and_then(|m| m.iter().next()) else {
             return result.clone();
@@ -112,8 +114,10 @@ impl Codec for V0_3 {
     }
 
     fn result_in(&self, op: Op, result: &Value, binding: Binding) -> Value {
-        if op == Op::GetTask || op == Op::CancelTask {
-            return self.task_in(result, binding);
+        match op {
+            Op::GetTask | Op::CancelTask => return self.task_in(result, binding),
+            Op::ListTasks | Op::ListPushConfigs | Op::GetExtendedCard => return result.clone(),
+            _ => {}
         }
         let (name, inner) = if binding == Binding::Rest {
             match result.as_object().and_then(|m| m.iter().next()) {

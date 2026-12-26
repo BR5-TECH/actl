@@ -88,8 +88,9 @@ pub struct TextView {
     /// True where the last output was a part of a message, with no new line.
     open: bool,
     last_message: Option<String>,
-    /// The name of each tool call, because only its first event has the name.
-    tools: HashMap<String, String>,
+    /// The name and the status of each tool call, because a later event has only
+    /// what changed.
+    tools: HashMap<String, (String, ToolStatus)>,
     quiet: bool,
 }
 
@@ -119,16 +120,18 @@ impl TextView {
                 self.open = true;
             }
             Event::Tool { id, name, status, input, output, error } => {
-                let status = match status {
-                    ToolStatus::Running => "running",
-                    ToolStatus::Done => "done",
-                    ToolStatus::Failed => "failed",
-                };
-                if let Some(name) = name {
-                    self.tools.insert(id.clone(), name.clone());
+                let before = self.tools.get(id).cloned();
+                let name = name.clone().or(before.clone().map(|(name, _)| name));
+                let name = name.unwrap_or_else(|| id.clone());
+                if before != Some((name.clone(), *status)) {
+                    let word = match status {
+                        ToolStatus::Running => "running",
+                        ToolStatus::Done => "done",
+                        ToolStatus::Failed => "failed",
+                    };
+                    self.note(&format!("[tool] {name} ({word})"));
+                    self.tools.insert(id.clone(), (name, *status));
                 }
-                let name = self.tools.get(id).unwrap_or(id).clone();
-                self.note(&format!("[tool] {name} ({status})"));
                 let output = output.as_ref().filter(|_| error.is_none()).map(plain);
                 let input = input.as_ref().map(Value::to_string);
                 for (label, value) in

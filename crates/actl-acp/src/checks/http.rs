@@ -90,7 +90,7 @@ pub async fn token_is_needed(context: &CheckContext<'_>) -> Verdict {
                 if status.is_success() {
                     return Ok(());
                 }
-                Err(actl_core::http::status_error(status, ""))
+                Err(client.refused(status, ""))
             };
             context.limit(work).await
         }

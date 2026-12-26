@@ -91,8 +91,17 @@ impl Trace {
     /// Removes `secret` from each later frame.
     pub fn hide(&self, secret: &Secret) {
         if !secret.expose().is_empty() {
-            self.lock().secrets.push(secret.clone());
+            let mut inner = self.lock();
+            inner.secrets.push(secret.clone());
+            // One secret can be the start of another one.
+            inner.secrets.sort_by_key(|s| std::cmp::Reverse(s.expose().len()));
         }
+    }
+
+    /// Removes each secret from a text that goes into an error.
+    pub fn mask(&self, text: &str) -> String {
+        let secrets = &self.lock().secrets;
+        secrets.iter().fold(text.to_owned(), |text, s| text.replace(s.expose(), "***"))
     }
 
     pub fn frames(&self) -> Vec<Frame> {
@@ -165,7 +174,15 @@ fn mask_value(value: &mut Value, secret: &str) {
     match value {
         Value::String(text) if text.contains(secret) => *text = text.replace(secret, "***"),
         Value::Array(items) => items.iter_mut().for_each(|v| mask_value(v, secret)),
-        Value::Object(map) => map.values_mut().for_each(|v| mask_value(v, secret)),
+        Value::Object(map) => {
+            if map.keys().any(|key| key.contains(secret)) {
+                *map = std::mem::take(map)
+                    .into_iter()
+                    .map(|(key, value)| (key.replace(secret, "***"), value))
+                    .collect();
+            }
+            map.values_mut().for_each(|v| mask_value(v, secret));
+        }
         _ => {}
     }
 }
@@ -177,13 +194,16 @@ mod tests {
     #[test]
     fn a_secret_never_reaches_a_frame() {
         let trace = Trace::default();
+        // The first secret is the start of the second one.
         trace.hide(&Secret::new("s3cret"));
-        trace.message(Direction::Send, "ws", r#"{"a":["x s3cret y"]}"#);
+        trace.hide(&Secret::new("s3cret-long"));
+        trace.message(Direction::Send, "ws", r#"{"s3cret":["x s3cret-long y"]}"#);
         trace.message(Direction::Receive, "ws", "not json s3cret");
         trace.http(Direction::Send, "GET /?token=s3cret");
         trace.stderr("s3cret");
         let shown = serde_json::to_string(&trace.frames()).unwrap();
-        assert!(!shown.contains("s3cret"), "{shown}");
-        assert_eq!(shown.matches("***").count(), 4);
+        assert!(!shown.contains("s3cret") && !shown.contains("-long"), "{shown}");
+        assert_eq!(shown.matches("***").count(), 5);
+        assert_eq!(trace.mask("bad token s3cret-long"), "bad token ***");
     }
 }

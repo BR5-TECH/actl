@@ -67,12 +67,15 @@ async fn no_path_leaves_the_session_folder() {
         "relative.txt".into(),
         inside.join("missing/file"),
         inside.join(".."),
+        // A file that does not exist yet, in a real folder outside.
+        inside.join("..").join(outside.path().file_name().unwrap()).join("new"),
     ];
     #[cfg(unix)]
     {
         std::os::unix::fs::symlink(&secret, inside.join("link")).unwrap();
         std::os::unix::fs::symlink(outside.path().join("new"), inside.join("dangling")).unwrap();
-        paths.extend([inside.join("link"), inside.join("dangling")]);
+        std::os::unix::fs::symlink(outside.path(), inside.join("folder")).unwrap();
+        paths.extend(["link", "dangling", "folder/new"].map(|p| inside.join(p)));
     }
     for path in paths {
         for method in ["fs/read_text_file", "fs/write_text_file"] {
@@ -100,6 +103,20 @@ async fn a_command_runs_ends_and_can_be_killed() {
     assert_eq!(output["result"]["exitStatus"]["exitCode"], 3);
     f.ask("terminal/release", id.clone()).await;
     assert_eq!(f.ask("terminal/output", id).await["error"]["code"], INVALID_PARAMS);
+
+    // The output is cut between two characters, and a process that stays in the
+    // background does not hold the end of the command.
+    let created = f.ask("terminal/create", run("printf ééé; sleep 600 & exit 0")).await;
+    let id = json!({ "terminalId": created["result"]["terminalId"] });
+    let exit = f.ask("terminal/wait_for_exit", id.clone()).await;
+    assert_eq!(exit["result"]["exitCode"], 0);
+    let output = f.ask("terminal/output", id.clone()).await;
+    assert_eq!(output["result"]["output"], "éé");
+    let small = json!({ "command": "printf", "args": ["ééé"], "outputByteLimit": 3 });
+    let created = f.ask("terminal/create", small).await;
+    let id = json!({ "terminalId": created["result"]["terminalId"] });
+    f.ask("terminal/wait_for_exit", id.clone()).await;
+    assert_eq!(f.ask("terminal/output", id).await["result"]["output"], "é");
 
     let created = f.ask("terminal/create", run("exec sleep 600")).await;
     let id = json!({ "terminalId": created["result"]["terminalId"] });

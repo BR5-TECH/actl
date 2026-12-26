@@ -222,13 +222,15 @@ fn remote() -> Vec<Check> {
             Scope(BOTH, HTTP),
             run!(http::connection_is_checked),
         ),
-        must(
+        // The proposal also tells a client to open this stream before
+        // `session/load`, so a server can have a reason to accept it.
+        should(must(
             "acp.http.session_stream",
             "A stream for an unknown session is answered 404.",
             RFD,
             Scope(BOTH, HTTP),
             run!(http::session_stream_is_checked),
-        ),
+        )),
         must(
             "acp.http.session_header",
             "A prompt with no Acp-Session-Id header is answered 400.",

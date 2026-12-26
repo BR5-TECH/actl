@@ -14,6 +14,9 @@ use crate::trace::{Direction, Trace};
 pub const JSON: &str = "application/json";
 pub const EVENT_STREAM: &str = "text/event-stream";
 
+/// The largest body that the client reads.
+const MAX_BODY: usize = 64 * 1024 * 1024;
+
 #[derive(Clone)]
 pub struct HttpClient {
     client: reqwest::Client,
@@ -95,9 +98,23 @@ impl HttpClient {
         self.send(request).await
     }
 
+    /// The error for a status that is not a success. The body of the agent is
+    /// its detail, without the secrets of the user.
+    pub fn refused(&self, status: StatusCode, body: &str) -> Error {
+        status_error(status, &self.trace.mask(body))
+    }
+
     /// Reads a body as text and records it.
     pub async fn text(&self, response: Response) -> Result<String> {
-        let text = response.text().await.map_err(|e| lost(&e))?;
+        let mut chunks = response.bytes_stream();
+        let mut bytes = Vec::new();
+        while let Some(chunk) = chunks.next().await {
+            bytes.extend_from_slice(&chunk.map_err(|e| lost(&e))?);
+            if bytes.len() > MAX_BODY {
+                return Err(Error::protocol("message_too_large", "the body has no end"));
+            }
+        }
+        let text = String::from_utf8_lossy(&bytes).into_owned();
         if !text.is_empty() {
             self.trace.message(Direction::Receive, "http", &text);
         }
@@ -122,8 +139,7 @@ impl HttpClient {
     }
 }
 
-/// The error for a status that is not a success, with the body as its detail.
-pub fn status_error(status: StatusCode, body: &str) -> Error {
+fn status_error(status: StatusCode, body: &str) -> Error {
     let mut detail: String = body.chars().take(300).collect();
     if !detail.is_empty() {
         detail.insert_str(0, ": ");
@@ -183,6 +199,59 @@ impl EventStream {
                 Some(Err(error)) => return Err(lost(&error)),
                 None => return Ok(None),
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use axum::Router;
+    use axum::http::header::LOCATION;
+    use axum::routing::any;
+
+    use super::*;
+    use crate::target::Secret;
+
+    async fn serve(app: Router) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        format!("http://{address}/")
+    }
+
+    /// Another server would get the token and the headers of the user.
+    #[tokio::test]
+    async fn a_redirect_is_an_error_and_the_other_server_gets_nothing() {
+        let visits = Arc::new(AtomicUsize::new(0));
+        let count = visits.clone();
+        let other = serve(Router::new().route(
+            "/",
+            any(move || async move { count.fetch_add(1, Ordering::SeqCst).to_string() }),
+        ))
+        .await;
+        let answer = (StatusCode::TEMPORARY_REDIRECT, [(LOCATION, other)]);
+        let url = serve(Router::new().route("/", any(|| async { answer }))).await;
+        let mut target = Target::url(url.replace("http", "ws")).with_bearer("token");
+        target.headers.push(("x-key".into(), Secret::new("key")));
+        let http = HttpClient::new(&target, Trace::default(), false).unwrap();
+        let response = http.post(&url, &Value::Null, JSON, &[]).await.unwrap();
+        assert_eq!(http.refused(response.status(), "").code, "redirect");
+        let socket = crate::websocket::connect(&target, Trace::default()).await;
+        assert_eq!(socket.err().unwrap().code, "redirect");
+        assert_eq!(visits.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn an_error_does_not_repeat_a_secret() {
+        let trace = Trace::default();
+        trace.hide(&Secret::new("s3cret"));
+        let http = HttpClient::new(&Target::url("http://x"), trace, false).unwrap();
+        for status in [StatusCode::UNAUTHORIZED, StatusCode::INTERNAL_SERVER_ERROR] {
+            let error = http.refused(status, "bad token s3cret");
+            assert!(error.message.ends_with("bad token ***"), "{}", error.message);
         }
     }
 }

@@ -1,0 +1,19 @@
+# Agents on the official Rust SDKs. This is a workspace of its own, so `actl`
+# itself never depends on an SDK.
+[workspace]
+
+[package]
+name = "interop-peers"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+a2a = { package = "a2a-lf", version = "=0.4.4" }
+a2a-server = { package = "a2a-server-lf", version = "=0.6.1" }
+agent-client-protocol = { git = "https://github.com/agentclientprotocol/rust-sdk", tag = "v5.10.0", features = ["stdio", "unstable_protocol_v2"] }
+agent-client-protocol-http = { git = "https://github.com/agentclientprotocol/rust-sdk", tag = "v5.10.0", features = ["server"] }
+agent-client-protocol-test = { git = "https://github.com/agentclientprotocol/rust-sdk", tag = "v5.10.0", default-features = false, features = ["unstable_protocol_v2"] }
+axum = "0.8"
+futures = "0.3"
+tokio = { version = "1", features = ["full"] }

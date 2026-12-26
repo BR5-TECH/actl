@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use actl_core::duplex::Duplex;
+use actl_core::duplex::{CLOSE_GRACE, Duplex};
 use actl_core::jsonrpc::{self, METHOD_NOT_FOUND, Message, RpcClient};
 use actl_core::{
     Agent, Answer, AnswerPolicy, ClientOptions, Error, Event, Outcome, QuestionKind, Result,
@@ -250,14 +250,24 @@ impl Agent for AcpAgent {
                     }
                     for event in self.dialect.update(&params["update"], &mut state) {
                         match event {
-                            Event::Ended { .. } => end = Some(event),
+                            // Before the agent takes the prompt or says that it
+                            // works, an end belongs to something older.
+                            Event::Ended { .. } if accepted || state.active => end = Some(event),
+                            Event::Ended { .. } => {}
                             event => {
                                 control.emit(event);
                             }
                         }
                     }
                 }
-                _ => {}
+                Message::Response { id, result } => {
+                    let error = result.err().map(|e| format!(": {e}")).unwrap_or_default();
+                    control.emit(Event::warning(
+                        "unknown_answer",
+                        format!("the agent answered the id {id}, which is not open{error}"),
+                    ));
+                }
+                Message::Notification { .. } => {}
             }
         }
     }
@@ -283,11 +293,18 @@ impl Agent for AcpAgent {
         if let Some(session) = self.session.take()
             && self.dialect.can_close(&self.about)
         {
-            // An agent that ends early already closed the session.
-            let _ = self.ask("session/close", &json!({ "sessionId": session })).await;
+            // An agent that ended already closed the session, and one that does
+            // not answer must not keep its process.
+            let params = json!({ "sessionId": session });
+            let ask = self.ask("session/close", &params);
+            let _ = tokio::time::timeout(CLOSE_GRACE, ask).await;
         }
         self.host.stop();
         self.rpc.link.close().await;
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "client_tests.rs"]
+mod tests;

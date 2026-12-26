@@ -1,6 +1,6 @@
 //! Calls of one A2A address, on its binding and in its version.
 
-use actl_core::http::{EVENT_STREAM, EventStream, HttpClient, JSON, content_type, status_error};
+use actl_core::http::{EVENT_STREAM, EventStream, HttpClient, JSON, content_type};
 use actl_core::jsonrpc::request;
 use actl_core::{Error, Result};
 use reqwest::header::{ACCEPT, CONTENT_TYPE};
@@ -166,7 +166,10 @@ impl Channel {
     /// Reads an answer that is one object.
     async fn read(&self, response: Response, op: Op) -> Result<Value> {
         let status = response.status();
-        let text = self.http.text(response).await?;
+        let mut text = self.http.text(response).await?;
+        if !status.is_success() {
+            text = self.http.trace.mask(&text);
+        }
         let body: Option<Value> = serde_json::from_str(&text).ok();
         if self.binding == Binding::JsonRpc {
             return match body {
@@ -177,17 +180,17 @@ impl Channel {
                 _ if status.is_success() => {
                     Err(Error::protocol("not_json", "the answer is not JSON"))
                 }
-                _ => Err(status_error(status, &text)),
+                _ => Err(self.http.refused(status, &text)),
             };
         }
         match body {
             Some(body) if status.is_success() => Ok(body),
             Some(body) => Err(rest_error(&body, op)
-                .unwrap_or_else(|| status_error(status, &text).data(body.clone()))),
+                .unwrap_or_else(|| self.http.refused(status, &text).data(body.clone()))),
             None if status.is_success() => {
                 Err(Error::protocol("not_json", "the answer is not JSON"))
             }
-            None => Err(status_error(status, &text)),
+            None => Err(self.http.refused(status, &text)),
         }
     }
 
@@ -195,6 +198,19 @@ impl Channel {
     fn unwrap(&self, body: &Value, method: &str) -> Result<Value> {
         if self.binding == Binding::Rest {
             return Ok(body.clone());
+        }
+        // Each call has its own exchange, so a wrong id cannot mix two answers.
+        // It is still an error that a client with one connection would meet.
+        let newest = self.last_id.load(std::sync::atomic::Ordering::Relaxed);
+        let is_ours = body["id"].as_u64().is_some_and(|id| (1..=newest).contains(&id));
+        // An agent that cannot read the request has no id to send back.
+        let has_no_id = body["id"].is_null() && body["error"].is_object();
+        if !is_ours && !has_no_id {
+            return Err(Error::protocol(
+                "wrong_id",
+                format!("the answer has the id {}, which no request has", body["id"]),
+            )
+            .data(body.clone()));
         }
         if body["error"].is_object() {
             return Err(Error::rpc(method, &body["error"]));

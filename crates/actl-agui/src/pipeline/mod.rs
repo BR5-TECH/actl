@@ -68,8 +68,16 @@ impl Pipeline {
             step.warn("unknown_event", format!("dropped an event of the unknown type {kind}"));
             return Ok(step);
         };
-        for path in schema::prune(self.version, &definition, &mut event) {
+        let pruned = schema::prune(self.version, &definition, &mut event);
+        for path in pruned.removed {
             step.warn("unknown_field", format!("removed {path} from {kind}, which is not known"));
+        }
+        if !pruned.is_known {
+            step.warn(
+                "unknown_value",
+                format!("dropped a {kind} with a required value that is new"),
+            );
+            return Ok(step);
         }
         if let Some(problem) = schema::problems(self.version, &definition, &event).first() {
             return Err(violation(format!("{kind} is not valid. {problem}")).data(seen));

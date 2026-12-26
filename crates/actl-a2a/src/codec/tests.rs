@@ -27,6 +27,8 @@ fn results() -> Vec<(Op, Value)> {
         (Op::SendMessage, json!({ "message": message })),
         (Op::SendStreamingMessage, json!({ "statusUpdate": update })),
         (Op::SendStreamingMessage, json!({ "artifactUpdate": more })),
+        (Op::GetExtendedCard, json!({ "name": "x", "url": "y" })),
+        (Op::ListPushConfigs, json!({ "configs": [], "nextPageToken": "" })),
     ]
 }
 
@@ -91,4 +93,18 @@ fn a_card_gives_the_addresses_of_one_version() {
 #[test]
 fn an_id_cannot_change_the_path() {
     assert_eq!(rest_route(Op::GetTask, "../a b?x").1, "/tasks/..%2Fa%20b%3Fx");
+}
+
+/// Servers of version 0.3 write some names in more than one way on REST.
+#[test]
+fn other_spellings_of_version_0_3_are_read() {
+    let event = |value: Value| V0_3.result_in(Op::SendStreamingMessage, &value, Binding::Rest);
+    let message = json!({ "messageId": "m", "content": [{ "text": "hi" }] });
+    let read = json!({ "messageId": "m", "parts": [{ "text": "hi" }] });
+    assert_eq!(event(json!({ "msg": message })), json!({ "message": read }));
+    let status = json!({ "state": "TASK_STATE_CANCELLED", "update": message });
+    let update = event(json!({ "statusUpdate": { "status": status } }));
+    let status = &update["statusUpdate"]["status"];
+    assert_eq!(status["state"], "TASK_STATE_CANCELED");
+    assert_eq!(status["message"], read);
 }

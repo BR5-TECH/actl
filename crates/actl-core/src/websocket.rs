@@ -8,16 +8,21 @@ use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::handshake::client::generate_key;
 use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
+use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 use tokio_tungstenite::tungstenite::protocol::{Role, WebSocketConfig};
 
 use crate::duplex::Duplex;
 use crate::error::{Error, Result};
-use crate::http::{HttpClient, lost, status_error};
+use crate::http::{HttpClient, lost};
 use crate::target::Target;
 use crate::trace::{Direction, Trace};
 
 /// The largest message that the client reads.
 const MAX_MESSAGE: usize = 64 * 1024 * 1024;
+
+fn closed(why: &str) -> Error {
+    Error::transport("connection_closed", format!("the WebSocket closed: {why}"))
+}
 
 /// Opens the connection. Returns it with the headers of the upgrade answer.
 pub async fn connect(target: &Target, trace: Trace) -> Result<(Duplex, HeaderMap)> {
@@ -44,7 +49,7 @@ pub async fn connect(target: &Target, trace: Trace) -> Result<(Duplex, HeaderMap
         if status.is_success() {
             return Err(Error::protocol("no_upgrade", "the server did not open a WebSocket"));
         }
-        return Err(status_error(status, &body));
+        return Err(http.refused(status, &body));
     }
     let headers = response.headers().clone();
     let accept = headers.get("Sec-WebSocket-Accept").and_then(|v| v.to_str().ok());
@@ -79,7 +84,19 @@ pub async fn connect(target: &Target, trace: Trace) -> Result<(Duplex, HeaderMap
                     }
                     // The protocols that use this transport ignore binary frames,
                     // and the library answers a ping.
-                    Some(Ok(Message::Close(_)) | Err(_)) | None => return,
+                    Some(Ok(Message::Close(Some(close)))) if close.code != CloseCode::Normal => {
+                        let _ = into.send(Err(closed(&format!(
+                            "code {}, {:?}",
+                            u16::from(close.code),
+                            close.reason.as_str()
+                        ))));
+                        return;
+                    }
+                    Some(Ok(Message::Close(_))) | None => return,
+                    Some(Err(error)) => {
+                        let _ = into.send(Err(closed(&error.to_string())));
+                        return;
+                    }
                     Some(Ok(_)) => {}
                 },
             }

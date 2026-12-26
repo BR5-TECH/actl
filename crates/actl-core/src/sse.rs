@@ -5,6 +5,13 @@ use crate::error::{Error, Result};
 /// The largest event that the parser holds.
 const MAX_EVENT: usize = 64 * 1024 * 1024;
 
+fn check_size(held: usize, limit: usize) -> Result<()> {
+    if held > limit {
+        return Err(Error::protocol("event_too_large", "a server-sent event is too large"));
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SseEvent {
     pub name: Option<String>,
@@ -12,7 +19,7 @@ pub struct SseEvent {
     pub data: String,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct SseParser {
     line: Vec<u8>,
     after_cr: bool,
@@ -21,9 +28,28 @@ pub struct SseParser {
     has_data: bool,
     /// True where a line ended with CR or CRLF.
     pub saw_cr: bool,
+    limit: usize,
+}
+
+impl Default for SseParser {
+    fn default() -> Self {
+        Self::with_limit(MAX_EVENT)
+    }
 }
 
 impl SseParser {
+    fn with_limit(limit: usize) -> Self {
+        Self {
+            line: Vec::new(),
+            after_cr: false,
+            started: false,
+            current: SseEvent::default(),
+            has_data: false,
+            saw_cr: false,
+            limit,
+        }
+    }
+
     pub fn push(&mut self, bytes: &[u8]) -> Result<Vec<SseEvent>> {
         let mut events = Vec::new();
         for &byte in bytes {
@@ -38,9 +64,7 @@ impl SseParser {
                 }
                 _ => self.line.push(byte),
             }
-            if self.line.len() + self.current.data.len() > MAX_EVENT {
-                return Err(Error::protocol("event_too_large", "a server-sent event is too large"));
-            }
+            check_size(self.line.len() + self.current.data.len(), self.limit)?;
         }
         Ok(events)
     }
@@ -116,6 +140,18 @@ mod tests {
         assert!(parser.push(&bytes[..7]).unwrap().is_empty());
         assert_eq!(parser.push(&bytes[7..]).unwrap()[0].data, "é");
         assert_eq!(parser.push(b"data: \xff\n").unwrap_err().code, "not_utf8");
+    }
+
+    #[test]
+    fn an_event_has_a_limit() {
+        for (text, fits) in [
+            ("data: abcd\n\ndata: abcd\n\n", true),
+            ("data: abcdefghijk", false),
+            ("data: ab\ndata: ab\ndata: ab\ndata: ab\n", false),
+        ] {
+            let result = SseParser::with_limit(14).push(text.as_bytes());
+            assert_eq!(result.is_ok(), fits, "{text:?}");
+        }
     }
 
     #[test]

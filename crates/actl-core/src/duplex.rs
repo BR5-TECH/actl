@@ -8,7 +8,7 @@ use tokio::task::JoinHandle;
 use crate::error::{Error, Result};
 
 /// How long the other side has to end after the connection closed.
-const CLOSE_GRACE: Duration = Duration::from_secs(3);
+pub const CLOSE_GRACE: Duration = Duration::from_secs(3);
 
 pub type Outgoing = mpsc::UnboundedSender<String>;
 pub type Incoming = mpsc::UnboundedReceiver<Result<String>>;
@@ -65,11 +65,17 @@ impl Duplex {
 
     /// Closes the sending side and waits a short time for the other side.
     pub async fn close(&mut self) {
+        self.close_in(CLOSE_GRACE).await;
+    }
+
+    pub async fn close_in(&mut self, grace: Duration) {
         self.tx = None;
         if let Some(mut task) = self.task.take()
-            && tokio::time::timeout(CLOSE_GRACE, &mut task).await.is_err()
+            && tokio::time::timeout(grace, &mut task).await.is_err()
         {
+            // The end of the task ends a process that ignored the closed input.
             task.abort();
+            let _ = task.await;
         }
     }
 }

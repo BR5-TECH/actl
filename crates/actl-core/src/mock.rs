@@ -109,9 +109,10 @@ impl Director {
         Self { script: Arc::new(script), played: Arc::default() }
     }
 
-    fn choose(&self, prompt: &str) -> Vec<Step> {
+    fn choose(&self, prompt: &str, id: &str) -> Vec<Step> {
         let matches = |t: &&ScriptTurn| {
-            t.when.as_deref().is_some_and(|w| Regex::new(w).is_ok_and(|r| r.is_match(prompt)))
+            let pattern = t.when.as_deref().and_then(|w| Regex::new(w).ok());
+            pattern.is_some_and(|p| p.is_match(prompt) || p.is_match(id))
         };
         if let Some(turn) = self.script.turn.iter().find(matches) {
             return turn.steps.clone();
@@ -144,9 +145,15 @@ impl Player {
     /// Starts a turn. Where the last turn stopped at a question, the prompt is
     /// the answer and the same script turn continues.
     pub fn begin(&mut self, prompt: &str) {
+        self.begin_with_id(prompt, "");
+    }
+
+    /// The same, for a protocol where the client gives each message an id. A
+    /// script can select its turn by that id too.
+    pub fn begin_with_id(&mut self, prompt: &str, id: &str) {
         if self.steps.is_empty() {
             prompt.clone_into(&mut self.prompt);
-            self.steps = self.director.choose(prompt).into();
+            self.steps = self.director.choose(prompt, id).into();
         } else {
             prompt.clone_into(&mut self.answer);
         }

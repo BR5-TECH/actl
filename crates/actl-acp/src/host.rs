@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use actl_core::ClientOptions;
 use actl_core::duplex::Outgoing;
@@ -17,6 +18,9 @@ use tokio_util::sync::CancellationToken;
 
 /// The output that a terminal keeps where the agent gives no limit.
 const OUTPUT_LIMIT: usize = 1024 * 1024;
+
+/// How long the output of a command can come after its end.
+const LAST_OUTPUT: Duration = Duration::from_millis(500);
 
 pub struct Host {
     cwd: PathBuf,
@@ -44,7 +48,10 @@ impl Output {
         if self.bytes.len() > self.limit {
             // The end of the output is the part that matters.
             let cut = self.bytes.len() - self.limit;
-            self.bytes.drain(..cut);
+            // A cut inside a character moves to the next one.
+            let is_inside = |b: &u8| b & 0b1100_0000 == 0b1000_0000;
+            let inside = self.bytes[cut..].iter().take(3).take_while(|b| is_inside(b)).count();
+            self.bytes.drain(..cut + inside);
             self.truncated = true;
         }
     }
@@ -208,11 +215,23 @@ impl Host {
             let copy = async {
                 tokio::join!(copy(stdout, &into), copy(stderr, &into));
             };
-            tokio::select! {
-                () = copy => {}
-                () = killed.cancelled() => { let _ = child.start_kill(); }
+            tokio::pin!(copy);
+            let mut copied = false;
+            let status = loop {
+                tokio::select! {
+                    status = child.wait() => break status.ok(),
+                    () = &mut copy, if !copied => copied = true,
+                    () = killed.cancelled(), if child.id().is_some() => {
+                        let _ = child.start_kill();
+                        break child.wait().await.ok();
+                    }
+                }
+            };
+            // A process in the background can hold the pipes for ever, so the
+            // rest of the output has a limit.
+            if !copied {
+                let _ = tokio::time::timeout(LAST_OUTPUT, &mut copy).await;
             }
-            let status = child.wait().await.ok();
             let code = status.and_then(|s| s.code());
             let signal = status.and_then(signal_name);
             let _ = ended.send(Some(json!({ "exitCode": code, "signal": signal })));

@@ -51,12 +51,22 @@ pub fn problems(id: &str, name: &str, value: &Value) -> Vec<String> {
     version(id).set.problems(name, value)
 }
 
-/// Removes what the version does not describe. Returns the paths that it removed.
-pub fn prune(id: &str, name: &str, value: &mut Value) -> Vec<String> {
+/// What [`prune`] did.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Pruned {
+    /// The paths that are gone.
+    pub removed: Vec<String>,
+    /// False where a required field has a value that is new, so the whole value
+    /// has no meaning for this version.
+    pub is_known: bool,
+}
+
+/// Removes what the version does not describe.
+pub fn prune(id: &str, name: &str, value: &mut Value) -> Pruned {
     let version = version(id);
     let mut pruner = Pruner { root: &version.root, removed: Vec::new() };
-    pruner.walk(&version.root["$defs"][name], value, "");
-    pruner.removed
+    let is_known = pruner.walk(&version.root["$defs"][name], value, "");
+    Pruned { removed: pruner.removed, is_known }
 }
 
 struct Pruner<'a> {
@@ -188,7 +198,7 @@ mod tests {
             ],
         });
         let removed = prune("1.0", "ToolCallResultEvent", &mut event);
-        assert_eq!(removed, ["/new", "/content/0/new", "/content/1"]);
+        assert_eq!(removed.removed, ["/new", "/content/0/new", "/content/1"]);
         assert_eq!(event["content"].as_array().unwrap().len(), 2);
         assert_eq!(event["metadata"]["open"]["stays"], true);
         assert!(problems("1.0", "ToolCallResultEvent", &event).is_empty());
@@ -197,7 +207,7 @@ mod tests {
     #[test]
     fn a_wrong_value_stays_for_the_validation() {
         let mut event = json!({ "type": "TEXT_MESSAGE_CONTENT", "messageId": "m", "delta": 7 });
-        assert!(prune("1.0", "TextMessageContentEvent", &mut event).is_empty());
+        assert!(prune("1.0", "TextMessageContentEvent", &mut event).removed.is_empty());
         assert_eq!(problems("1.0", "TextMessageContentEvent", &event).len(), 1);
     }
 
@@ -207,9 +217,46 @@ mod tests {
             "type": "TOOL_CALL_RESULT", "messageId": "m", "toolCallId": "t", "content": "",
             "error": "offline",
         });
-        let removed = |id| prune(id, "ToolCallResultEvent", &mut event.clone());
+        let removed = |id| prune(id, "ToolCallResultEvent", &mut event.clone()).removed;
         assert_eq!(removed("1.0"), ["/error"]);
         assert!(removed("1.1").is_empty());
+    }
+
+    #[test]
+    fn a_value_that_is_new_takes_the_smallest_holder_with_it() {
+        let message = |role: &str| json!({ "id": role, "role": role, "content": "x" });
+        let cases = [
+            (
+                "TextMessageStartEvent",
+                json!({ "type": "TEXT_MESSAGE_START", "messageId": "m", "role": "narrator" }),
+                &["/role"][..],
+                true,
+            ),
+            (
+                "ReasoningEncryptedValueEvent",
+                json!({ "type": "REASONING_ENCRYPTED_VALUE", "subtype": "future", "entityId": "e",
+                        "encryptedValue": "x" }),
+                &[],
+                false,
+            ),
+            (
+                "MessagesSnapshotEvent",
+                json!({ "type": "MESSAGES_SNAPSHOT",
+                        "messages": [message("user"), message("future"), message("system")] }),
+                &["/messages/1"],
+                true,
+            ),
+        ];
+        for (name, mut event, removed, is_known) in cases {
+            let pruned = prune("1.0", name, &mut event);
+            assert_eq!(pruned.removed, removed, "{name}");
+            assert_eq!(pruned.is_known, is_known, "{name}");
+        }
+        // A number is no union member at all, so it is wrong and not new.
+        let mut event = json!({ "type": "TOOL_CALL_RESULT", "messageId": "m", "toolCallId": "t",
+                                "content": 7 });
+        assert!(prune("1.0", "ToolCallResultEvent", &mut event).is_known);
+        assert_eq!(problems("1.0", "ToolCallResultEvent", &event).len(), 1);
     }
 
     #[test]

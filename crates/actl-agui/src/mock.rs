@@ -86,7 +86,7 @@ async fn run(State(app): State<Arc<App>>, body: Bytes) -> Response {
     if fault("rejects-newer") && is_newer {
         return refuse("the version is not supported".into()).into_response();
     }
-    let removed = schema::prune(version, "RunAgentInput", &mut input);
+    let removed = schema::prune(version, "RunAgentInput", &mut input).removed;
     if fault("strict-input") && !removed.is_empty() {
         return refuse(format!("unknown field {}", removed[0])).into_response();
     }
