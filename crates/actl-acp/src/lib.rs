@@ -80,6 +80,18 @@ impl Protocol for Acp {
         select_version(self, options.version.as_deref(), target.transport()?)
     }
 
+    fn ignored(&self, options: &ClientOptions) -> Vec<&'static str> {
+        let has_host = options.read_files || options.write_files || options.run_commands;
+        let flags = [
+            ("--binding", options.binding.is_some()),
+            ("--tools", !options.tools.is_empty()),
+            ("--state", options.state.is_some()),
+            // Version 2 has no files and no commands of the client.
+            ("--allow", has_host && options.version.as_deref() == Some("2")),
+        ];
+        flags.into_iter().filter_map(|(flag, is_set)| is_set.then_some(flag)).collect()
+    }
+
     fn checks(&self) -> Vec<Check> {
         checks::all()
     }

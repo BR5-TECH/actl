@@ -198,6 +198,17 @@ pub trait Protocol: Send + Sync {
         options: &ClientOptions,
     ) -> Result<&'static VersionInfo>;
 
+    /// Fails where nothing at the target can be an agent. A protocol that opens
+    /// a connection finds that out by itself.
+    async fn find_agent(&self, _target: &Target) -> Result<()> {
+        Ok(())
+    }
+
+    /// The flags that the user gave and that this protocol does not have.
+    fn ignored(&self, _options: &ClientOptions) -> Vec<&'static str> {
+        Vec::new()
+    }
+
     fn checks(&self) -> Vec<Check>;
     fn faults(&self) -> &'static [Fault];
 

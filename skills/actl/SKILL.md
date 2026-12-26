@@ -42,7 +42,7 @@ Each command starts with a protocol, and then says where the agent is:
 
 - The exit code is 0 for success, 1 for a failed agent, 2 for wrong use, 3 for a timeout, 4 for a failed expectation or check, and 5 where the agent asked for permission and got only refusals.
 - `--format json` gives one object. Look at `turns[].outcome`, `turns[].text`, `turns[].tools`, and `error.code`.
-- A failed check gives its rule, the reason in `why`, the message in `seen`, and the section of the specification in `section`. A skipped check says why it has no result. Report it as not tested.
+- A failed check gives its rule, the reason in `why`, the message in `seen`, and the section of the specification in `section`. A skipped check says why it has no result. Report it as not tested. AG-UI has no call that describes an agent, so `--no-prompt` tests little there.
 - An outcome of `needs_input` means that the agent asked something. The next prompt of the same session is the answer.
 
 ## Keep it safe

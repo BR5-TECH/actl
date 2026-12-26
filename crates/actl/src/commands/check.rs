@@ -2,7 +2,7 @@ use actl_core::check::{Selection, run_checks};
 use actl_core::{CheckContext, CheckResult, Level, Result, Status};
 use serde_json::json;
 
-use super::{limit, no_more};
+use super::{limit, listen_for_interrupt, no_more};
 use crate::args::{CheckArgs, Format, LevelArg, ReportFormat};
 use crate::junit::{self, Case, CaseResult};
 use crate::output::{self, short};
@@ -24,7 +24,8 @@ pub async fn run(args: CheckArgs) -> Result<u8> {
         setup.timeout,
         !args.no_prompt,
     )?
-    .with_trace(setup::trace(&args.agent, &setup.target, Format::Text)?);
+    .with_trace(setup::trace(&args.agent, &setup.target, Format::Text)?)
+    .with_interrupt(listen_for_interrupt());
     let min_level = (args.level == LevelArg::Must).then_some(Level::Must);
     let selection = Selection { min_level, only: args.only };
     let text = args.format == ReportFormat::Text;
@@ -38,6 +39,10 @@ pub async fn run(args: CheckArgs) -> Result<u8> {
         }
     })
     .await?;
+    // Without a turn, no message of the agent shows that it speaks the protocol.
+    if args.no_prompt && setup.protocol.id() == "agui" {
+        eprintln!("warning: without a prompt, nothing shows that an AG-UI agent answers here");
+    }
     let count = |status| results.iter().filter(|r| r.status == status).count();
     let (passed, failed) = (count(Status::Pass), count(Status::Fail));
     let skipped = count(Status::Skip);

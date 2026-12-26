@@ -109,3 +109,12 @@ async fn a_bridge_says_when_answers_are_missing() {
     let result = join(client, agent, std::time::Duration::from_millis(1)).await;
     assert_eq!(result.unwrap_err().code, "timeout");
 }
+
+#[tokio::test]
+async fn the_error_says_how_an_agent_ended() {
+    let (mut link, _) = shell("echo first >&2; echo 'no API key' >&2; exit 3");
+    let error = link.receive().await.unwrap().unwrap_err();
+    assert_eq!(error.code, "agent_ended");
+    assert!(error.message.contains("exit status: 3"), "{}", error.message);
+    assert!(error.message.ends_with("first\nno API key"), "{}", error.message);
+}

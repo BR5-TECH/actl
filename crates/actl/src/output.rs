@@ -1,7 +1,7 @@
 //! What the program prints.
 
 use std::collections::HashMap;
-use std::io::Write;
+use std::io::{IsTerminal, Write};
 
 use actl_core::error::Kind;
 use actl_core::{Error, Event, Frame, Outcome, QuestionKind, ToolStatus, TurnReport};
@@ -28,6 +28,7 @@ pub fn exit_code(error: &Error) -> u8 {
     match error.kind {
         Kind::Usage => WRONG_USE,
         Kind::Timeout => TIMEOUT,
+        Kind::Interrupted => INTERRUPTED,
         Kind::Agent | Kind::Protocol | Kind::Transport => FAILED,
     }
 }
@@ -82,6 +83,20 @@ pub fn short(text: &str) -> String {
     format!("{start}… (use --trace to see all)")
 }
 
+/// Removes the control characters of an agent from a text for a terminal. They
+/// could change what the user sees. A file or a pipe gets the text as it is.
+fn safe(text: &str) -> String {
+    if !std::io::stdout().is_terminal() {
+        return text.to_owned();
+    }
+    without_controls(text)
+}
+
+fn without_controls(text: &str) -> String {
+    let is_safe = |c: char| !c.is_control() || matches!(c, '\n' | '\t');
+    text.chars().map(|c| if is_safe(c) { c } else { '\u{fffd}' }).collect()
+}
+
 /// Prints the events of a turn for a person.
 #[derive(Default)]
 pub struct TextView {
@@ -106,7 +121,7 @@ impl TextView {
                     self.end_line();
                     self.last_message = Some(id.clone());
                 }
-                print(delta);
+                print(&safe(delta));
                 self.open = !delta.ends_with('\n') && (self.open || !delta.is_empty());
             }
             _ if self.quiet => {}
@@ -116,7 +131,7 @@ impl TextView {
                     print("[thought] ");
                     self.last_message = Some(id.clone());
                 }
-                print(delta);
+                print(&safe(delta));
                 self.open = true;
             }
             Event::Tool { id, name, status, input, output, error } => {
@@ -177,7 +192,7 @@ impl TextView {
     pub fn note(&mut self, text: &str) {
         self.end_line();
         self.last_message = None;
-        line(text);
+        line(&safe(text));
     }
 
     pub fn end_line(&mut self) {
@@ -197,5 +212,15 @@ pub fn turn_code(report: &TurnReport) -> u8 {
     match report.outcome {
         Some(Outcome::Completed | Outcome::NeedsInput) => 0,
         _ => FAILED,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_agent_cannot_control_the_terminal() {
+        assert_eq!(without_controls("a\u{1b}[2J\tb\n\u{9b}c"), "a\u{fffd}[2J\tb\n\u{fffd}c");
     }
 }

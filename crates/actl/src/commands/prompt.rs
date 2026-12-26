@@ -2,9 +2,8 @@ use std::io::Read;
 
 use actl_core::{Error, Event, Result, TurnReport, run_turn};
 use serde_json::json;
-use tokio_util::sync::CancellationToken;
 
-use super::{connect, limit};
+use super::{connect, limit, listen_for_interrupt};
 use crate::args::{Format, PromptArgs};
 use crate::output::{self, TextView};
 use crate::setup;
@@ -33,8 +32,7 @@ pub async fn run(args: PromptArgs) -> Result<u8> {
 
     let answers = setup.answers();
     answers.prepare(args.answer);
-    let interrupt = CancellationToken::new();
-    listen_for_interrupt(interrupt.clone());
+    let interrupt = listen_for_interrupt();
     let mut turns: Vec<TurnReport> = Vec::new();
     let mut failure = None;
     for prompt in &prompts {
@@ -94,6 +92,9 @@ pub async fn run(args: PromptArgs) -> Result<u8> {
         let detail = last.detail.as_deref().unwrap_or("no reason");
         eprintln!("the turn did not complete: {detail}");
     }
+    for why in answers.take_wrong() {
+        eprintln!("warning: {why}");
+    }
     let unused = answers.take_unused();
     if !unused.is_empty() {
         eprintln!("warning: no question used the answers {unused:?}");
@@ -109,17 +110,8 @@ fn read_prompt(word: &str) -> Result<String> {
     std::io::stdin()
         .read_to_string(&mut text)
         .map_err(|e| Error::usage("bad_stdin", format!("cannot read the prompt: {e}")))?;
+    if text.trim().is_empty() {
+        return Err(Error::usage("no_prompt", "stdin gave no prompt"));
+    }
     Ok(text)
-}
-
-/// The first interrupt cancels the turn. The second one ends the program.
-fn listen_for_interrupt(token: CancellationToken) {
-    tokio::spawn(async move {
-        if tokio::signal::ctrl_c().await.is_ok() {
-            token.cancel();
-        }
-        if tokio::signal::ctrl_c().await.is_ok() {
-            std::process::exit(output::INTERRUPTED.into());
-        }
-    });
 }

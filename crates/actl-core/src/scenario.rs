@@ -223,7 +223,7 @@ pub async fn run(
     agent: &mut dyn Agent,
     trace: &Trace,
     default_timeout: Duration,
-    on_step: &mut (dyn FnMut(&StepReport) + Send),
+    interrupt: &CancellationToken,
 ) -> Result<ScenarioReport> {
     agent.open(session).await?;
     let answers = AnswerPolicy::new(permissions);
@@ -244,7 +244,7 @@ pub async fn run(
         if let Some(prompt) = &step.prompt {
             report.title.clone_from(prompt);
             answers.prepare(step.answers.iter().cloned());
-            let cancel = CancellationToken::new();
+            let cancel = interrupt.child_token();
             let stop = cancel.clone();
             let mut watch = |event: &Event| {
                 let reached = matches!(
@@ -261,6 +261,7 @@ pub async fn run(
                 run_turn(agent, prompt, &answers, cancel, timeout, &mut watch).await;
             report.turn = Some(turn);
             report.error = result.err();
+            report.failures.extend(answers.take_wrong());
             let unused = answers.take_unused();
             if !unused.is_empty() {
                 report.failures.push(format!("no question used the answers {unused:?}"));
@@ -269,7 +270,13 @@ pub async fn run(
             report.title.clone_from(&call.method);
             let late = || Err(Error::timeout(format!("{} did not answer", call.method)));
             let work = agent.call(&call.method, call.params.clone());
-            match tokio::time::timeout(timeout, work).await.unwrap_or_else(|_| late()) {
+            let work = async {
+                tokio::select! {
+                    result = tokio::time::timeout(timeout, work) => result.unwrap_or_else(|_| late()),
+                    () = interrupt.cancelled() => Err(Error::interrupted()),
+                }
+            };
+            match work.await {
                 Ok(result) => report.result = Some(result),
                 Err(error) => report.error = Some(error),
             }
@@ -278,14 +285,19 @@ pub async fn run(
         let messages: Vec<Value> =
             trace.frames()[first_frame..].iter().filter_map(|f| f.message().cloned()).collect();
         report.failures.extend(failures(step, &report, &messages));
-        on_step(&report);
-        let stop = report
-            .error
-            .as_ref()
-            .is_some_and(|e| matches!(e.kind, crate::Kind::Transport | crate::Kind::Timeout));
+        // After a lost connection nothing can follow. After a timeout the agent
+        // can still work on the old prompt, so the file must expect that.
+        let is_expected = report.failures.is_empty();
+        let stop = interrupt.is_cancelled()
+            || report.error.as_ref().is_some_and(|e| match e.kind {
+                crate::Kind::Transport => true,
+                crate::Kind::Timeout => !is_expected,
+                _ => false,
+            });
         let left = scenario.steps.len() - index - 1;
         if stop && left > 0 {
-            report.failures.push(format!("{left} more steps did not run"));
+            let why = report.error.as_ref().map_or("the interrupt", |e| e.code);
+            report.failures.push(format!("{left} more steps did not run, because of {why}"));
         }
         steps.push(report);
         if stop {

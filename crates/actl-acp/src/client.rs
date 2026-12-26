@@ -11,13 +11,14 @@ use actl_core::{
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
-use crate::dialect::{Dialect, PromptAnswer, TurnState, options};
+use crate::dialect::{Dialect, PromptAnswer, STOP_REASONS, TurnState, options};
 use crate::host::Host;
 use crate::v1::V1;
 use crate::v2::V2;
 
 /// The error code of a prompt that was cancelled before the agent took it.
 const REQUEST_CANCELLED: i64 = -32800;
+const UNSUPPORTED_VERSION: i64 = -32022;
 
 pub fn dialect(version: &str) -> Box<dyn Dialect> {
     if version == "2" { Box::new(V2) } else { Box::new(V1) }
@@ -59,7 +60,14 @@ impl AcpAgent {
             settings: options.settings.clone(),
         };
         let params = agent.dialect.initialize(options);
-        agent.about = agent.ask("initialize", &params).await?;
+        agent.about = agent.ask("initialize", &params).await.map_err(|error| {
+            // An agent with only newer versions names them in its error.
+            let supported = error.data.as_ref().map(|data| data["supported"].to_string());
+            match supported.filter(|_| error.rpc_code == Some(UNSUPPORTED_VERSION)) {
+                Some(list) => error.hint(format!("The agent has {list}. Use --protocol-version.")),
+                None => error,
+            }
+        })?;
         let got = &agent.about["protocolVersion"];
         if got.as_u64() != Some(agent.dialect.number()) {
             return Err(Error::protocol(
@@ -154,6 +162,13 @@ impl AcpAgent {
     }
 }
 
+fn warn_of_reason(reason: Option<&str>, control: &mut TurnControl<'_>) {
+    if let Some(reason) = reason.filter(|r| !STOP_REASONS.contains(r)) {
+        let why = format!("the stop reason {reason:?} is not known. actl reads it as completed");
+        control.emit(Event::warning("unknown_stop_reason", why));
+    }
+}
+
 /// The text of an error, with its data. Many agents put the real reason there.
 pub fn failure(error: &Value) -> String {
     let message = error["message"].as_str().unwrap_or("no message");
@@ -239,6 +254,7 @@ impl Agent for AcpAgent {
                 Message::Response { id, result: Ok(result) } if id == sent => {
                     match self.dialect.prompt_answer(&result) {
                         PromptAnswer::Ended(outcome, detail) => {
+                            warn_of_reason(result["stopReason"].as_str(), control);
                             control.emit(Event::ended(outcome, detail));
                             return Ok(());
                         }
@@ -262,6 +278,9 @@ impl Agent for AcpAgent {
                     if params["sessionId"] != session.as_str() {
                         // Another session, for example one of a sub-agent.
                         continue;
+                    }
+                    if params["update"]["state"] == "idle" {
+                        warn_of_reason(params["update"]["stopReason"].as_str(), control);
                     }
                     for event in self.dialect.update(&params["update"], &mut state) {
                         match event {

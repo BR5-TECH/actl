@@ -264,6 +264,79 @@ fn a_mistake_in_one_file_keeps_the_results_of_the_others() {
     );
 }
 
+#[test]
+fn a_wrong_answer_is_a_failure_and_an_expected_timeout_is_none() {
+    let folder = folder();
+    let cases = [
+        (
+            4,
+            "is no option. Options: [\\\"yes\\\", \\\"no\\\"]",
+            "prompt = 'ask'\nanswers = ['bogus']",
+        ),
+        (0, "", "prompt = 'wait'\ntimeout = '300ms'\nexpect = [{ error = 'timeout' }]"),
+        (4, "1 more steps did not run, because of timeout", "prompt = 'wait'\ntimeout = '300ms'"),
+    ];
+    for (code, part, step) in cases {
+        let next = "[[step]]\nprompt = 'hello'\nexpect = [{ text_contains = 'hello' }]";
+        let scenario = format!("protocol = 'acp'\n[[step]]\n{step}\n{next}\n");
+        std::fs::write(folder.path().join("s.toml"), scenario).unwrap();
+        let args = ["test", "s.toml", "--format", "json"];
+        let out = expect(folder.path(), code, &with_stdio(&args));
+        assert!(out.contains(part), "{step} {out}");
+    }
+}
+
+/// An interrupt cancels the turn of the agent before the program ends.
+#[test]
+fn an_interrupt_reaches_the_agent_in_each_command() {
+    let folder = folder();
+    let mock = Mock::start(&["acp"]);
+    let url = mock.url("websocket");
+    std::fs::write(folder.path().join("s.toml"), "protocol = 'acp'\n[[step]]\nprompt = 'wait'\n")
+        .unwrap();
+    let commands: [&[&str]; 3] =
+        [&["prompt", "acp", "wait"], &["test", "s.toml"], &["check", "acp", "--prompt", "wait"]];
+    for command in commands {
+        let trace = folder.path().join("t.jsonl");
+        let _ = std::fs::remove_file(&trace);
+        let mut child = Command::new(ACTL)
+            .args(command)
+            .args(["--url", url, "--trace", "t.jsonl"])
+            .current_dir(folder.path())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let read = || std::fs::read_to_string(&trace).unwrap_or_default();
+        // The text of the agent shows that the turn runs.
+        while !read().contains("agent_message_chunk") {
+            assert!(child.try_wait().unwrap().is_none(), "{command:?} ended");
+            std::thread::yield_now();
+        }
+        let id = child.id().to_string();
+        assert!(Command::new("kill").args(["-INT", &id]).status().unwrap().success());
+        assert_eq!(child.wait().unwrap().code(), Some(130), "{command:?}");
+        assert!(read().contains("session/cancel"), "{command:?}");
+    }
+}
+
+/// A wrong URL must not look like an agent that keeps the rules.
+#[test]
+fn a_check_needs_an_agent() {
+    let folder = folder();
+    let mock = Mock::start(&["agui"]);
+    let wrong = mock.url("http").replace("/agent", "/other");
+    for (url, code) in [(wrong.as_str(), "no_agent"), ("http://127.0.0.1:1/", "unreachable")] {
+        for more in [&["--no-prompt"][..], &[]] {
+            let args = [&["check", "agui", "--url", url][..], more].concat();
+            let output = actl(folder.path(), &args);
+            assert_eq!(output.status.code(), Some(1), "{args:?}");
+            let err = text(&output.stderr);
+            assert!(err.contains(&format!("error[{code}]")), "{args:?} {err}");
+        }
+    }
+}
+
 /// The card of an old agent selects the rules that apply to it.
 #[test]
 fn a_check_uses_the_version_of_the_agent() {

@@ -32,6 +32,8 @@ pub struct AnswerPolicy {
     mode: PermissionMode,
     prepared: Mutex<VecDeque<String>>,
     counts: Mutex<Counts>,
+    /// The answers that fit no option, with the options.
+    wrong: Mutex<Vec<String>>,
 }
 
 impl AnswerPolicy {
@@ -50,12 +52,26 @@ impl AnswerPolicy {
         self.prepared.lock().unwrap_or_else(PoisonError::into_inner).drain(..).collect()
     }
 
+    /// Says which prepared answers did not fit since the last call.
+    pub fn take_wrong(&self) -> Vec<String> {
+        std::mem::take(&mut *self.wrong.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
     pub fn answer(&self, options: &[QuestionOption]) -> Answer {
         let prepared = self.prepared.lock().unwrap_or_else(PoisonError::into_inner).pop_front();
         let chosen = match prepared {
-            Some(wanted) => options.iter().find(|o| {
-                o.id == wanted || o.kind.as_deref() == Some(&*wanted) || o.name == wanted
-            }),
+            Some(wanted) => {
+                let fits = |o: &&QuestionOption| {
+                    o.id == wanted || o.kind.as_deref() == Some(&*wanted) || o.name == wanted
+                };
+                let found = options.iter().find(fits);
+                if found.is_none() {
+                    let ids: Vec<&str> = options.iter().map(|o| o.id.as_str()).collect();
+                    let why = format!("the answer {wanted:?} is no option. Options: {ids:?}");
+                    self.wrong.lock().unwrap_or_else(PoisonError::into_inner).push(why);
+                }
+                found
+            }
             None => {
                 let prefix = match self.mode {
                     PermissionMode::Allow => "allow",
@@ -117,6 +133,8 @@ mod tests {
             policy.prepare(prepared.map(str::to_owned));
             assert_eq!(policy.answer(&options()), expected, "{mode:?} {prepared:?}");
             assert_eq!(policy.all_denied(), denied, "{mode:?} {prepared:?}");
+            let is_wrong = prepared == Some("missing");
+            assert_eq!(policy.take_wrong().len(), usize::from(is_wrong), "{prepared:?}");
         }
     }
 

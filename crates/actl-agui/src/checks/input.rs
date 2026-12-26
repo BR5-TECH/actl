@@ -1,7 +1,7 @@
 //! Checks of the input that the agent takes and refuses.
 
 use actl_core::http::{EVENT_STREAM, HttpClient, JSON, content_type};
-use actl_core::{CheckContext, Error, Result, Target, Verdict};
+use actl_core::{CheckContext, Error, Result, Target, Trace, Verdict};
 use reqwest::header::{ACCEPT, CONTENT_TYPE};
 use reqwest::{Method, Response};
 use serde_json::{Value, json};
@@ -57,6 +57,25 @@ impl<'a> Sender<'a> {
 fn input(context: &CheckContext<'_>) -> Value {
     let conversation = Conversation { messages: vec![user_message(context.prompt)], state: None };
     run_input(context.version.id, "actl-check", &conversation, &[], Vec::new())
+}
+
+/// Sends a body that no agent can take. A server that has no agent at this path
+/// says so with another status than an agent.
+pub async fn find_agent(target: &Target) -> Result<()> {
+    let http = HttpClient::new(target, Trace::default(), false)?;
+    let url = target.as_url()?;
+    let request = http.request(Method::POST, url).header(CONTENT_TYPE, JSON).body("{ not json");
+    let status = http.send(request).await?.status();
+    let is_other = matches!(status.as_u16(), 300..=399 | 404 | 405 | 410 | 501..=599);
+    if is_other || matches!(status.as_u16(), 401 | 403) {
+        let mut error = http.refused(status, "");
+        if is_other {
+            error.code = "no_agent";
+            error.hint = Some("Give the URL that takes the POST of a run.".into());
+        }
+        return Err(error);
+    }
+    Ok(())
 }
 
 fn done(result: Result<Verdict>) -> Verdict {

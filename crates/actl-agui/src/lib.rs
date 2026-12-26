@@ -77,6 +77,20 @@ impl Protocol for AgUi {
         select_version(self, options.version.as_deref(), target.transport()?)
     }
 
+    async fn find_agent(&self, target: &Target) -> Result<()> {
+        checks::find_agent(target).await
+    }
+
+    fn ignored(&self, options: &ClientOptions) -> Vec<&'static str> {
+        let has_host = options.read_files || options.write_files || options.run_commands;
+        let flags = [
+            ("--set", !options.settings.is_empty()),
+            ("--binding", options.binding.is_some()),
+            ("--allow", has_host),
+        ];
+        flags.into_iter().filter_map(|(flag, is_set)| is_set.then_some(flag)).collect()
+    }
+
     fn checks(&self) -> Vec<Check> {
         checks::all()
     }

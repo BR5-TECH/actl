@@ -57,6 +57,10 @@ fn is_refusal(answer: &str) -> bool {
 struct Request {
     session: String,
     closes: bool,
+    /// True where the stream gave something after this request.
+    heard: bool,
+    /// True where the stream opened again for this request.
+    reopened: bool,
 }
 
 /// One message for the agent, with its headers.
@@ -190,7 +194,8 @@ impl Link {
                 self.listen(Some(session.clone())).await?;
             }
             let closes = matches!(method, "session/close" | "session/delete");
-            let request = Request { session: session.clone(), closes };
+            let session = session.clone();
+            let request = Request { session, closes, heard: false, reopened: false };
             self.open.insert(id.to_string(), request);
         }
         self.waiting.push_back(Outgoing { body, connection, session });
@@ -237,6 +242,10 @@ impl Link {
     ) -> Result<()> {
         match event {
             StreamEvent::Message { session, text } => {
+                if let Some(session) = &session {
+                    let mine = self.open.values_mut().filter(|r| r.session == *session);
+                    mine.for_each(|request| request.heard = true);
+                }
                 if let Ok(message) = serde_json::from_str::<Value>(&text) {
                     self.look(&message, session).await?;
                 }
@@ -260,16 +269,25 @@ impl Link {
                     return Ok(());
                 }
                 self.sessions.remove(&session);
-                // A server does not send again what a client missed, so the
-                // answer to an open request is lost.
-                let is_lost = |r: &Request| r.session == session && !r.closes;
-                if self.open.values().any(is_lost) {
-                    return Err(Error::transport(
-                        "stream_closed",
-                        "the server ended the stream of the session before the answer",
-                    ));
+                let mut waits = false;
+                for request in self.open.values_mut() {
+                    if request.session != session || request.closes {
+                        continue;
+                    }
+                    // A server does not send again what a client missed, so the
+                    // answer to this request is lost.
+                    if request.heard || request.reopened {
+                        return Err(Error::transport(
+                            "stream_closed",
+                            "the server ended the stream of the session before the answer",
+                        ));
+                    }
+                    // Nothing came since the request, so the server ended the
+                    // stream before it saw the request. The answer needs a new one.
+                    request.reopened = true;
+                    waits = true;
                 }
-                Ok(())
+                if waits { self.listen(Some(session)).await } else { Ok(()) }
             }
         }
     }

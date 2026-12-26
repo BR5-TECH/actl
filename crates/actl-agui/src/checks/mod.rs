@@ -3,6 +3,8 @@
 mod input;
 mod run;
 
+pub use input::find_agent;
+
 use actl_core::check::CheckFn;
 use actl_core::{Check, Level};
 

@@ -14,6 +14,11 @@ fn events(probe: &Probe) -> impl Iterator<Item = &Value> {
     received.filter_map(|f| f.message()).filter(|m| m["type"].is_string())
 }
 
+/// A rule about events has no result where none came.
+fn has_no_event(probe: &Probe) -> Option<Verdict> {
+    events(probe).next().is_none().then(|| Verdict::skip("the agent sent no event"))
+}
+
 fn has_warning(probe: &Probe, part: &str) -> bool {
     probe.report.warnings.iter().any(|w| w.contains(part))
 }
@@ -35,6 +40,9 @@ pub async fn ends(context: &CheckContext<'_>) -> Verdict {
 }
 
 pub async fn order_is_kept(context: &CheckContext<'_>) -> Verdict {
+    if let Some(skip) = has_no_event(context.probe().await) {
+        return skip;
+    }
     let probe = context.probe().await;
     let mut pipeline = Pipeline::new(context.version.id, Conversation::default());
     for event in events(probe) {
@@ -57,6 +65,9 @@ pub async fn stream_closes(context: &CheckContext<'_>) -> Verdict {
 }
 
 pub async fn events_match_the_schema(context: &CheckContext<'_>) -> Verdict {
+    if let Some(skip) = has_no_event(context.probe().await) {
+        return skip;
+    }
     let version = context.version.id;
     for event in events(context.probe().await) {
         let kind = field(event, "type");
@@ -70,6 +81,9 @@ pub async fn events_match_the_schema(context: &CheckContext<'_>) -> Verdict {
 }
 
 pub async fn events_are_known(context: &CheckContext<'_>) -> Verdict {
+    if let Some(skip) = has_no_event(context.probe().await) {
+        return skip;
+    }
     let is_unknown =
         |e: &&Value| schema::definition_of(context.version.id, field(e, "type")).is_none();
     match events(context.probe().await).find(is_unknown) {
@@ -94,6 +108,9 @@ pub async fn version_is_declared(context: &CheckContext<'_>) -> Verdict {
 }
 
 pub async fn ids_agree(context: &CheckContext<'_>) -> Verdict {
+    if let Some(skip) = has_no_event(context.probe().await) {
+        return skip;
+    }
     let probe = context.probe().await;
     let sent =
         probe.frames.iter().find(|f| f.direction == Direction::Send && f.message().is_some());
@@ -124,6 +141,9 @@ pub async fn tool_errors_have_a_text(context: &CheckContext<'_>) -> Verdict {
 }
 
 pub async fn content_type_is_correct(context: &CheckContext<'_>) -> Verdict {
+    if let Some(skip) = has_no_event(context.probe().await) {
+        return skip;
+    }
     let probe = context.probe().await;
     let answer = probe.frames.iter().find_map(|f| match &f.kind {
         FrameKind::Http { line } if f.direction == Direction::Receive => Some(line),
@@ -138,6 +158,9 @@ pub async fn content_type_is_correct(context: &CheckContext<'_>) -> Verdict {
 }
 
 pub async fn lines_end_with_lf(context: &CheckContext<'_>) -> Verdict {
+    if let Some(skip) = has_no_event(context.probe().await) {
+        return skip;
+    }
     if has_warning(context.probe().await, "ends its lines with CR") {
         return Verdict::fail("the stream has lines that end with CR or CRLF");
     }

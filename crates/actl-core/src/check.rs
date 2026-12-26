@@ -122,6 +122,8 @@ pub struct CheckContext<'a> {
     pub may_prompt: bool,
     /// The record of all checks. It hides the secrets of the target.
     pub trace: Trace,
+    /// Ends the checks. The shared turn gets a cancel first.
+    pub interrupt: CancellationToken,
     probe: OnceCell<Probe>,
 }
 
@@ -161,6 +163,7 @@ impl<'a> CheckContext<'a> {
             timeout,
             may_prompt,
             trace: Trace::default(),
+            interrupt: CancellationToken::new(),
             probe: OnceCell::new(),
         })
     }
@@ -168,6 +171,10 @@ impl<'a> CheckContext<'a> {
     /// Records all checks in `trace`.
     pub fn with_trace(self, trace: Trace) -> Self {
         Self { trace, ..self }
+    }
+
+    pub fn with_interrupt(self, interrupt: CancellationToken) -> Self {
+        Self { interrupt, ..self }
     }
 
     /// The shared session. It is made one time.
@@ -194,7 +201,7 @@ impl<'a> CheckContext<'a> {
         let mut error = None;
         if self.may_prompt {
             let answers = AnswerPolicy::new(PermissionMode::Deny);
-            let cancel = CancellationToken::new();
+            let cancel = self.interrupt.child_token();
             let (made, result) =
                 run_turn(&mut *agent, self.prompt, &answers, cancel, self.timeout, &mut |_| {})
                     .await;
@@ -232,6 +239,7 @@ pub async fn run_checks(
         return Err(Error::usage("no_checks", "no check matches the selection")
             .hint("Use `actl protocols --checks` to list the ids."));
     }
+    context.limit(context.protocol.find_agent(context.target)).await?;
     let probe = context.make_probe().await?;
     let _ = context.probe.set(probe);
     let mut results = Vec::new();
@@ -242,7 +250,10 @@ pub async fn run_checks(
             } else if check.prompts && !context.may_prompt {
                 Verdict::skip("the check needs a prompt, and --no-prompt forbids it")
             } else {
-                (check.run)(context).await
+                tokio::select! {
+                    verdict = (check.run)(context) => verdict,
+                    () = context.interrupt.cancelled() => break,
+                }
             };
         let (status, why, seen) = match verdict {
             Verdict::Pass => (Status::Pass, None, None),
@@ -260,6 +271,9 @@ pub async fn run_checks(
         };
         on_result(&result);
         results.push(result);
+    }
+    if context.interrupt.is_cancelled() {
+        return Err(Error::interrupted());
     }
     Ok(results)
 }

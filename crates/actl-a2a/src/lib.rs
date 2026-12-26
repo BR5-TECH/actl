@@ -76,6 +76,17 @@ impl Protocol for A2a {
         select_version(self, version.as_deref(), target.transport()?)
     }
 
+    fn ignored(&self, options: &ClientOptions) -> Vec<&'static str> {
+        let has_host = options.read_files || options.write_files || options.run_commands;
+        let flags = [
+            ("--set", !options.settings.is_empty()),
+            ("--tools", !options.tools.is_empty()),
+            ("--state", options.state.is_some()),
+            ("--allow", has_host),
+        ];
+        flags.into_iter().filter_map(|(flag, is_set)| is_set.then_some(flag)).collect()
+    }
+
     fn checks(&self) -> Vec<Check> {
         checks::all()
     }

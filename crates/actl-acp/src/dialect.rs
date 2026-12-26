@@ -124,6 +124,10 @@ pub fn other(update: &Value) -> Event {
     Event::Other { name, value: update.clone() }
 }
 
+/// The reasons that both versions have. Another one is a warning.
+pub const STOP_REASONS: [&str; 6] =
+    ["end_turn", "cancelled", "max_tokens", "max_turn_requests", "refusal", "error"];
+
 pub fn stop_reason(reason: Option<&str>) -> (Outcome, Option<String>) {
     let outcome = match reason {
         Some("end_turn") => Outcome::Completed,

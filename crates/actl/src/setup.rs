@@ -154,6 +154,9 @@ pub fn build(
         settings,
         state,
     };
+    for flag in protocol.ignored(&options) {
+        eprintln!("warning: {} has no use for {flag}", protocol.title());
+    }
     let permissions = if allows(Allow::Permissions, session.allow.permissions) {
         PermissionMode::Allow
     } else {

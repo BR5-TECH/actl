@@ -1,10 +1,11 @@
 use std::path::Path;
 
-use actl_core::scenario::{self, Allow, Scenario, ScenarioReport, SessionConfig, StepReport};
+use actl_core::scenario::{self, Allow, Scenario, ScenarioReport, SessionConfig};
 use actl_core::{Error, Result};
 use serde::Serialize;
+use tokio_util::sync::CancellationToken;
 
-use super::{connect, limit};
+use super::{connect, limit, listen_for_interrupt};
 use crate::args::{Format, ReportFormat, TestArgs};
 use crate::junit::{self, Case, CaseResult};
 use crate::output::{self, short};
@@ -37,9 +38,10 @@ pub async fn run(args: TestArgs) -> Result<u8> {
         .collect::<Result<Vec<_>>>()?;
     let mut ran = Vec::new();
     let mut is_wrong_use = false;
+    let interrupt = listen_for_interrupt();
     for (path, scenario) in &scenarios {
         let name = scenario.name.clone().unwrap_or_default();
-        let result = match run_one(path, scenario, &args).await {
+        let result = match run_one(path, scenario, &args, &interrupt).await {
             Err(error) => {
                 // A mistake of the user is no failure of the agent.
                 is_wrong_use |= output::exit_code(&error) == output::WRONG_USE;
@@ -51,6 +53,9 @@ pub async fn run(args: TestArgs) -> Result<u8> {
             show(&result);
         }
         ran.push(result);
+        if interrupt.is_cancelled() {
+            break;
+        }
     }
     let passed = ran.iter().filter(|r| r.passed()).count();
     match args.format {
@@ -61,6 +66,9 @@ pub async fn run(args: TestArgs) -> Result<u8> {
         })),
         ReportFormat::Junit => output::print(&junit::render("actl test", &cases(&ran))),
     }
+    if interrupt.is_cancelled() {
+        return Ok(output::INTERRUPTED);
+    }
     Ok(match passed == ran.len() {
         true => 0,
         false if is_wrong_use => output::WRONG_USE,
@@ -68,7 +76,12 @@ pub async fn run(args: TestArgs) -> Result<u8> {
     })
 }
 
-async fn run_one(path: &Path, scenario: &Scenario, args: &TestArgs) -> Result<ScenarioReport> {
+async fn run_one(
+    path: &Path,
+    scenario: &Scenario,
+    args: &TestArgs,
+    interrupt: &CancellationToken,
+) -> Result<ScenarioReport> {
     let here = path.parent().unwrap_or(Path::new("."));
     let config = args.agent.config.parent().unwrap_or(Path::new("."));
     let mut profile = match &args.on {
@@ -102,7 +115,7 @@ async fn run_one(path: &Path, scenario: &Scenario, args: &TestArgs) -> Result<Sc
         &mut *agent,
         &trace,
         setup.timeout,
-        &mut |_: &StepReport| {},
+        interrupt,
     )
     .await;
     let _ = limit(setup.timeout, agent.close()).await;

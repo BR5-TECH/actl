@@ -70,9 +70,9 @@ A step has either `prompt` or `call`.
 
 | Field | Meaning |
 |---|---|
-| `answers` | Answers for the permission requests inside the turn (ACP), in order: an option id, kind or name. An answer that no question uses is a failure. |
+| `answers` | Answers for the permission requests inside the turn (ACP), in order: an option id, kind or name. An answer that no question uses, or that is no option of the question, is a failure. |
 | `cancel_on` | Cancels the turn at the first `started`, `text` or `tool` event. |
-| `timeout` | For example `500ms`, `30s` or `2m`. |
+| `timeout` | For example `500ms`, `30s` or `2m`. After a timeout, the next steps run only where the step expects it with `error = "timeout"`. |
 
 ## Expectations
 

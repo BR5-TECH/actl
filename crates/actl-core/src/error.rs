@@ -18,6 +18,7 @@ pub enum Kind {
     /// The agent cannot be reached, or the connection was lost.
     Transport,
     Timeout,
+    Interrupted,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -55,6 +56,11 @@ impl Error {
     pub fn timeout(message: impl Into<String>) -> Self {
         Self::new(Kind::Timeout, "timeout", message)
             .hint("Use --timeout to wait longer, and --trace to see the last message.")
+    }
+
+    /// The user stopped the command.
+    pub fn interrupted() -> Self {
+        Self::new(Kind::Interrupted, "interrupted", "the user stopped the command")
     }
 
     pub fn closed() -> Self {

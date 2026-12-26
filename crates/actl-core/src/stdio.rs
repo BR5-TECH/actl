@@ -1,7 +1,9 @@
 //! Messages as lines on the standard streams of a process.
 
-use std::collections::HashSet;
-use std::process::Stdio;
+use std::collections::{HashSet, VecDeque};
+use std::process::{ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use serde_json::Value;
@@ -17,6 +19,12 @@ use crate::trace::{Direction, Trace};
 /// The longest message that the reader holds.
 const MAX_LINE: usize = 64 * 1024 * 1024;
 
+/// How many lines of the log an error shows.
+const LAST_LINES: usize = 5;
+
+/// How long the status and the log of a process can come after its last message.
+const LAST_WORDS: Duration = Duration::from_millis(500);
+
 /// Starts the command of the target and talks to it. The process ends with the
 /// connection.
 pub fn spawn(target: &Target, trace: Trace) -> Result<Duplex> {
@@ -26,6 +34,9 @@ pub fn spawn(target: &Target, trace: Trace) -> Result<Duplex> {
     let mut command = Command::new(program);
     command.args(args).envs(env.iter().map(|(k, v)| (k, v)));
     command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+    // An interrupt in the terminal goes to `actl` alone, which then cancels the
+    // turn and ends the agent in order.
+    command.process_group(0);
     if let Some(cwd) = cwd {
         command.current_dir(cwd);
     }
@@ -41,21 +52,71 @@ pub fn spawn(target: &Target, trace: Trace) -> Result<Duplex> {
     let (tx, out) = mpsc::unbounded_channel();
     let (into, rx) = mpsc::unbounded_channel();
     let task = tokio::spawn(async move {
+        let last = Mutex::new(VecDeque::new());
+        let is_closing = AtomicBool::new(false);
         let log = async {
             let mut read = BufReader::new(stderr);
             // A line that is too long ends the log, and not the connection.
             while let Ok(Some(line)) = read_line(&mut read, MAX_LINE).await {
-                errors.stderr(String::from_utf8_lossy(&line));
+                let line = String::from_utf8_lossy(&line).into_owned();
+                errors.stderr(line.as_str());
+                let mut last = last.lock().unwrap_or_else(PoisonError::into_inner);
+                if last.len() == LAST_LINES {
+                    last.pop_front();
+                }
+                last.push_back(errors.mask(&line));
             }
         };
-        tokio::join!(
-            write_lines(stdin, out, Some(trace.clone())),
-            read_lines(stdout, into, Some(trace)),
-            log,
-        );
-        let _ = child.wait().await;
+        let write = async {
+            write_lines(stdin, out, Some(trace.clone())).await;
+            is_closing.store(true, Ordering::SeqCst);
+        };
+        let output = into.clone();
+        let ended = async {
+            read_lines(stdout, output, Some(trace.clone())).await;
+            // The process is about to end, so its status and its last words are
+            // the reason. One that only closed its output gets no more time.
+            let status = tokio::time::timeout(LAST_WORDS, child.wait()).await;
+            (status.ok().and_then(std::io::Result::ok), child)
+        };
+        let read = async {
+            tokio::pin!(log);
+            let mut is_log_open = true;
+            tokio::pin!(ended);
+            let (status, mut child) = loop {
+                tokio::select! {
+                    ended = &mut ended => break ended,
+                    () = &mut log, if is_log_open => is_log_open = false,
+                }
+            };
+            if is_log_open && tokio::time::timeout(LAST_WORDS, &mut log).await.is_ok() {
+                is_log_open = false;
+            }
+            if !is_closing.load(Ordering::SeqCst) {
+                let last = last.lock().unwrap_or_else(PoisonError::into_inner);
+                let lines = last.iter().cloned().collect::<Vec<_>>().join("\n");
+                let _ = into.send(Err(agent_ended(status, &lines)));
+            }
+            drop(into);
+            if is_log_open {
+                log.await;
+            }
+            let _ = child.wait().await;
+        };
+        tokio::join!(write, read);
     });
     Ok(Duplex::new(tx, rx, task))
+}
+
+/// The error for a process that ended before the client closed it.
+fn agent_ended(status: Option<ExitStatus>, last: &str) -> Error {
+    let how = match status {
+        Some(status) => format!("the agent ended ({status})"),
+        None => "the agent closed its output".to_owned(),
+    };
+    let message = if last.is_empty() { how } else { format!("{how}: {last}") };
+    Error::transport("agent_ended", message)
+        .hint("Test the command alone in a shell, or use --trace to see all messages.")
 }
 
 /// Serves on the standard streams of this process.

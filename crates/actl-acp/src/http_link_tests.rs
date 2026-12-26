@@ -137,39 +137,36 @@ impl Fixture {
 const SESSION: &str = "s";
 const MANY: usize = 100;
 
+/// A server can end the stream after each turn. Its end and the next request can
+/// cross on the way, so the client opens a new stream for the answer.
 #[tokio::test]
-async fn a_lost_session_stream_fails_the_open_request() {
+async fn a_stream_that_ends_as_a_request_starts_opens_again() {
     let mut f = Fixture::open(MANY).await;
     f.ask(3, "session/prompt", json!({ "sessionId": SESSION }));
     f.post().await;
     f.end_stream(SESSION);
-    assert_eq!(f.link.receive().await.unwrap().unwrap_err().code, "stream_closed");
+    assert_eq!(f.next().await, Seen::Stream(SESSION.into()));
+    f.say(SESSION, response(&json!(3), json!({})));
+    assert_eq!(f.receive().await["id"], 3);
 }
 
 #[tokio::test]
-async fn a_session_stream_that_ended_opens_again_for_the_next_request() {
-    let mut f = Fixture::open(MANY).await;
-    f.end_stream(SESSION);
-    // The answer on the other stream shows that the link still works.
-    f.ask(3, "session/list", json!({}));
-    f.post().await;
-    f.say("", response(&json!(3), json!({})));
-    f.receive().await;
-    loop {
-        f.ask(4, "session/prompt", json!({ "sessionId": SESSION }));
-        match f.next().await {
-            Seen::Stream(session) => {
-                assert_eq!(session, SESSION);
-                break;
-            }
-            // The end of the stream was still on its way.
-            Seen::Post { .. } => {
-                f.say("", response(&json!(4), json!({})));
-                f.receive().await;
-            }
+async fn an_answer_that_a_lost_stream_held_is_an_error() {
+    // The stream ends in the middle of the answer, or for the second time.
+    for was_heard in [true, false] {
+        let mut f = Fixture::open(MANY).await;
+        f.ask(3, "session/prompt", json!({ "sessionId": SESSION }));
+        f.post().await;
+        if was_heard {
+            f.say(SESSION, json!({ "jsonrpc": "2.0", "method": "session/update" }));
+            f.receive().await;
+        } else {
+            f.end_stream(SESSION);
+            assert_eq!(f.next().await, Seen::Stream(SESSION.into()));
         }
+        f.end_stream(SESSION);
+        assert_eq!(f.link.receive().await.unwrap().unwrap_err().code, "stream_closed");
     }
-    assert_eq!(f.post().await, ("session/prompt".into(), Some(SESSION.into())));
 }
 
 #[tokio::test]
