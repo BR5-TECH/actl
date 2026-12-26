@@ -49,6 +49,9 @@ pub enum Step {
     WaitForCancel(bool),
     /// Closes the connection inside the turn.
     Drop(bool),
+    /// Answers with one message and makes no task. Only A2A has this, and it must
+    /// be the first step. Another protocol says the text.
+    Reply(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -76,6 +79,11 @@ pub struct ArtifactStep {
     pub name: String,
     pub text: Option<String>,
     pub data: Option<Value>,
+    /// The place of a file.
+    pub url: Option<String>,
+    /// The content of a file, in base64.
+    pub base64: Option<String>,
+    pub media_type: Option<String>,
 }
 
 impl Default for Script {
@@ -172,9 +180,14 @@ impl Player {
         !self.steps.is_empty()
     }
 
+    /// True where the next step answers with no task.
+    pub fn replies(&self) -> bool {
+        matches!(self.steps.front(), Some(Step::Reply(_)))
+    }
+
     pub fn next_step(&mut self) -> Option<Step> {
         let mut step = self.steps.pop_front()?;
-        if let Step::Say(text) | Step::Think(text) = &mut step {
+        if let Step::Say(text) | Step::Think(text) | Step::Reply(text) = &mut step {
             *text = text.replace("{prompt}", &self.prompt).replace("{answer}", &self.answer);
         }
         Some(step)

@@ -126,8 +126,10 @@ async function jsAgent(t) {
 // specification first.
 const KNOWN = {
   // The store of a2a-server-lf 0.6.1 gives the oldest task first.
-  rust: ["a2a.task.list"],
-  js: [],
+  rust: { jsonrpc: ["a2a.task.list"], rest: ["a2a.task.list"] },
+  // Its REST handler reads the version from the path when the header is absent.
+  js: { jsonrpc: [], rest: ["a2a.version.missing"] },
+  old: { jsonrpc: [], rest: [] },
 };
 
 async function works(name, url, version, known) {
@@ -139,7 +141,7 @@ async function works(name, url, version, known) {
     const failed = JSON.parse(out).checks.filter((c) => c.status === "fail");
     assert.deepEqual(
       failed.map((c) => c.id).sort(),
-      known,
+      known[binding],
       `${name} ${version} ${binding} ${JSON.stringify(failed, null, 1)}`,
     );
   }
@@ -158,7 +160,7 @@ test("actl works with the official Rust server", async (t) => {
 
 for (const version of ["1.0", "0.3"]) {
   test(`actl works with the official JavaScript server, version ${version}`, async (t) => {
-    await works("js", await jsAgent(t), version, KNOWN.js);
+    await works("js", await jsAgent(t), version, version === "1.0" ? KNOWN.js : KNOWN.old);
   });
 }
 
@@ -221,13 +223,10 @@ for (const version of ["1.0", "0.3"]) {
 
 test("the official test kit accepts the mock", { skip: !TCK && "A2A_TCK is not set" }, async (t) => {
   const urls = await mock(t, "a2a", "--protocol-version", "1.0", "--script", TCK_SCRIPT);
-  const args = ["run", "--quiet", "./run_tck.py", "--sut-host", urls.http, "--level", "must"];
+  const args = ["run", "--quiet", "./run_tck.py", "--sut-host", urls.http];
   const { out } = await run("uv", [...args, "--transport", "jsonrpc,http_json"], { cwd: TCK });
   const report = JSON.parse(readFileSync(join(TCK, "reports/compatibility.json"), "utf8"));
   const failed = Object.entries(report.per_requirement ?? {}).filter(([, r]) => r.status === "FAIL");
   assert.ok(Object.keys(report.per_requirement ?? {}).length > 20, out.slice(-3000));
-  // The script of the mock has no files and no direct message.
-  const cannot = /ARTIFACT-FILE|MSG|MESSAGE-RESPONSE/;
-  const left = failed.map(([id]) => id).filter((id) => !cannot.test(id));
-  assert.deepEqual(left, [], out.slice(-6000));
+  assert.deepEqual(failed.map(([id]) => id), [], out.slice(-6000));
 });

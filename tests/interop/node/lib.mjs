@@ -22,7 +22,7 @@ export function actl(...args) {
 
 /** The results of `actl check`, by id. */
 export function check(...args) {
-  const { out, err } = actl("check", ...args, "--format", "json", "--timeout", "30s");
+  const { out, err } = actl("check", "--format", "json", "--timeout", "30s", ...args);
   const report = JSON.parse(out || "{}");
   if (!report.checks) throw new Error(`the check did not run: ${out} ${err}`);
   const failed = report.checks.filter((c) => c.status === "fail");

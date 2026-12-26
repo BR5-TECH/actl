@@ -9,17 +9,29 @@ use serde_json::{Value, json};
 
 use crate::codec::{Binding, Codec, Interface, Op, escape, rest_route};
 
-/// The errors of the protocol: the reason on REST and the code on JSON-RPC.
-pub const ERRORS: [(&str, i64, u16); 9] = [
-    ("TASK_NOT_FOUND", -32001, 404),
-    ("TASK_NOT_CANCELABLE", -32002, 400),
-    ("PUSH_NOTIFICATION_NOT_SUPPORTED", -32003, 400),
-    ("UNSUPPORTED_OPERATION", -32004, 400),
-    ("CONTENT_TYPE_NOT_SUPPORTED", -32005, 400),
-    ("INVALID_AGENT_RESPONSE", -32006, 500),
-    ("EXTENDED_AGENT_CARD_NOT_CONFIGURED", -32007, 400),
-    ("EXTENSION_SUPPORT_REQUIRED", -32008, 400),
-    ("VERSION_NOT_SUPPORTED", -32009, 400),
+/// One error of the protocol: its name in the details, its code on JSON-RPC,
+/// and its HTTP status with the name of the gRPC status on REST.
+pub struct Known {
+    pub reason: &'static str,
+    pub code: i64,
+    pub status: u16,
+    pub grpc: &'static str,
+}
+
+const fn known(reason: &'static str, code: i64, status: u16, grpc: &'static str) -> Known {
+    Known { reason, code, status, grpc }
+}
+
+pub const ERRORS: [Known; 9] = [
+    known("TASK_NOT_FOUND", -32001, 404, "NOT_FOUND"),
+    known("TASK_NOT_CANCELABLE", -32002, 400, "FAILED_PRECONDITION"),
+    known("PUSH_NOTIFICATION_NOT_SUPPORTED", -32003, 400, "FAILED_PRECONDITION"),
+    known("UNSUPPORTED_OPERATION", -32004, 400, "FAILED_PRECONDITION"),
+    known("CONTENT_TYPE_NOT_SUPPORTED", -32005, 400, "INVALID_ARGUMENT"),
+    known("INVALID_AGENT_RESPONSE", -32006, 500, "INTERNAL"),
+    known("EXTENDED_AGENT_CARD_NOT_CONFIGURED", -32007, 400, "FAILED_PRECONDITION"),
+    known("EXTENSION_SUPPORT_REQUIRED", -32008, 400, "FAILED_PRECONDITION"),
+    known("VERSION_NOT_SUPPORTED", -32009, 400, "FAILED_PRECONDITION"),
 ];
 
 pub const REST_JSON: &str = "application/a2a+json";
@@ -234,7 +246,7 @@ fn rest_error(body: &Value, op: Op) -> Option<Error> {
     let details = error["details"].as_array().map(Vec::as_slice).unwrap_or_default();
     let reason = details.iter().find_map(|d| d["reason"].as_str());
     let code = match reason {
-        Some(reason) => ERRORS.iter().find(|(name, ..)| *name == reason).map(|(_, code, _)| *code),
+        Some(reason) => ERRORS.iter().find(|k| k.reason == reason).map(|k| k.code),
         None => error["code"].as_i64().filter(|c| *c < 0),
     }?;
     let message = error["message"].as_str().unwrap_or("no message");

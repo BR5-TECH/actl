@@ -3,6 +3,8 @@
 use actl_core::MockOptions;
 use serde_json::{Value, json};
 
+use super::tasks::INPUT_TYPES;
+
 pub fn card(options: &MockOptions, base: &str) -> Value {
     let (rpc, rest) = (format!("{base}/rpc"), format!("{base}/rest"));
     let streaming = !options.has_fault("streams-undeclared");
@@ -11,7 +13,7 @@ pub fn card(options: &MockOptions, base: &str) -> Value {
         "description": "A scripted agent for tests.",
         "version": env!("CARGO_PKG_VERSION"),
         "capabilities": { "streaming": streaming, "pushNotifications": false },
-        "defaultInputModes": ["text/plain"],
+        "defaultInputModes": INPUT_TYPES,
         "defaultOutputModes": ["text/plain"],
         "skills": [{
             "id": "script",

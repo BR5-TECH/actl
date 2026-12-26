@@ -12,6 +12,9 @@ use tokio_util::sync::CancellationToken;
 use super::card::card;
 use crate::codec::{is_settled, is_terminal};
 
+/// What the mock reads. Its card names the same types.
+pub const INPUT_TYPES: [&str; 2] = ["text/plain", "application/json"];
+
 /// A code of [`crate::channel::ERRORS`] with a message.
 pub type Refusal = (i64, String);
 
@@ -46,6 +49,13 @@ impl Record {
         self.listeners.retain(|l| l.send(event.clone()).is_ok());
     }
 
+    fn remember(&mut self, message: Value) {
+        match self.task.get_mut("history").and_then(Value::as_array_mut) {
+            Some(history) => history.push(message),
+            None => self.task["history"] = json!([message]),
+        }
+    }
+
     fn state(&self) -> &str {
         self.task["status"]["state"].as_str().unwrap_or_default()
     }
@@ -66,18 +76,24 @@ impl Agent {
         self.tasks.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Starts or continues a task. Returns its id and its events.
+    /// Starts or continues a task. Returns its id and its events. The id is
+    /// empty where the script answers with no task.
     pub fn send(self: &Arc<Self>, message: &Value) -> Result<(String, Events), Refusal> {
         let is_list = message["parts"].as_array().is_some_and(|p| !p.is_empty());
         if !is_list || !message["messageId"].is_string() {
             return Err((-32602, "the message needs `messageId` and `parts`".into()));
         }
         let parts = message["parts"].as_array().map(Vec::as_slice).unwrap_or_default();
+        let is_known = |kind: &str| kind.is_empty() || INPUT_TYPES.contains(&kind);
+        if parts.iter().any(|p| !is_known(p["mediaType"].as_str().unwrap_or_default())) {
+            return Err((-32005, "Incompatible content types".into()));
+        }
         let text: String = parts.iter().filter_map(|p| p["text"].as_str()).collect();
         let (tx, rx) = mpsc::unbounded_channel();
         let mut tasks = self.tasks();
         tasks.count += 1;
         let count = tasks.count;
+        let mut is_new = false;
         let known = message["taskId"].as_str().map(str::to_owned);
         let id = match known {
             Some(id) if tasks.records.contains_key(&id) => {
@@ -98,6 +114,20 @@ impl Agent {
                 let id = uuid::Uuid::new_v4().to_string();
                 let context = message["contextId"].as_str().map(str::to_owned);
                 let context = context.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+                let mut player = Player::new(self.director.clone());
+                player.begin_with_id(&text, message["messageId"].as_str().unwrap_or_default());
+                if player.replies()
+                    && let Some(Step::Reply(text)) = player.next_step()
+                {
+                    let _ = tx.send(Some(json!({ "message": {
+                        "messageId": uuid::Uuid::new_v4().to_string(),
+                        "role": "ROLE_AGENT",
+                        "contextId": context,
+                        "parts": [{ "text": text }],
+                    } })));
+                    return Ok((String::new(), rx));
+                }
+                is_new = true;
                 let task = json!({
                     "id": id,
                     "contextId": context,
@@ -107,7 +137,7 @@ impl Agent {
                     id.clone(),
                     Record {
                         task,
-                        player: Player::new(self.director.clone()),
+                        player,
                         listeners: Vec::new(),
                         settled: watch::channel(false).0,
                         cancel: CancellationToken::new(),
@@ -118,9 +148,19 @@ impl Agent {
             }
         };
         let record = tasks.records.get_mut(&id).expect("the task is known");
-        let message_id = message["messageId"].as_str().unwrap_or_default();
-        record.player.begin_with_id(&text, message_id);
+        if !is_new {
+            let message_id = message["messageId"].as_str().unwrap_or_default();
+            record.player.begin_with_id(&text, message_id);
+        }
         record.changed = count;
+        // A field that the client made up does not go back to it.
+        record.remember(json!({
+            "messageId": message["messageId"],
+            "role": "ROLE_USER",
+            "parts": message["parts"],
+            "taskId": id,
+            "contextId": record.task["contextId"],
+        }));
         record.settled.send_replace(false);
         record.task["status"]["state"] = json!("TASK_STATE_SUBMITTED");
         if let Some(status) = record.task["status"].as_object_mut() {
@@ -149,11 +189,21 @@ impl Agent {
             };
             match step {
                 None => break,
-                Some(Step::Say(text)) => self.status(&id, "TASK_STATE_WORKING", Some(&text)),
+                Some(Step::Say(text) | Step::Reply(text)) => {
+                    self.status(&id, "TASK_STATE_WORKING", Some(&text));
+                }
                 Some(Step::Artifact(artifact)) => {
                     let mut parts = Vec::new();
                     parts.extend(artifact.text.map(|t| json!({ "text": t })));
                     parts.extend(artifact.data.map(|d| json!({ "data": d })));
+                    parts.extend(artifact.url.map(|u| json!({ "url": u })));
+                    parts.extend(artifact.base64.map(|b| json!({ "raw": b })));
+                    if let Some(kind) = &artifact.media_type {
+                        for part in &mut parts {
+                            part["mediaType"] = json!(kind);
+                            part["filename"] = json!(artifact.name);
+                        }
+                    }
                     let artifact = json!({
                         "artifactId": artifact.name,
                         "name": artifact.name,
@@ -213,6 +263,9 @@ impl Agent {
                 "parts": [{ "text": text }],
             });
         }
+        if let Some(message) = status.get("message") {
+            record.remember(message.clone());
+        }
         record.task["status"] = status.clone();
         record.changed = count;
         let mut update = json!({ "taskId": id, "contextId": context, "status": status });
@@ -247,7 +300,8 @@ impl Agent {
         record.send(Some(json!({ "artifactUpdate": update })));
     }
 
-    pub fn get(&self, id: &str) -> Result<Value, Refusal> {
+    /// Gives a task with at most `length` messages of its history.
+    pub fn get(&self, id: &str, length: &Value) -> Result<Value, Refusal> {
         let not_found = || (-32001, "Task not found".to_owned());
         if self.has_fault("unknown-task") && !self.tasks().records.contains_key(id) {
             let status = json!({ "state": "TASK_STATE_COMPLETED" });
@@ -256,7 +310,21 @@ impl Agent {
         if self.has_fault("forgets-tasks") {
             return Err(not_found());
         }
-        self.tasks().records.get(id).map(|r| r.task.clone()).ok_or_else(not_found)
+        let mut task =
+            self.tasks().records.get(id).map(|r| r.task.clone()).ok_or_else(not_found)?;
+        // On REST the number comes as text.
+        let length = length.as_u64().or(length.as_str().and_then(|l| l.parse().ok()));
+        if let (Some(length), Some(fields)) = (length, task.as_object_mut()) {
+            let history = fields.get_mut("history").and_then(Value::as_array_mut);
+            if let Some(history) = history {
+                let length = usize::try_from(length).unwrap_or(usize::MAX);
+                history.drain(..history.len().saturating_sub(length));
+            }
+            if length == 0 {
+                fields.shift_remove("history");
+            }
+        }
+        Ok(task)
     }
 
     /// Waits until the task settles.

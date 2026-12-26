@@ -49,8 +49,7 @@ async fn on_run(
     server.inputs.lock().unwrap().push(input.clone());
     let (events, end) = server.answers.lock().unwrap().pop_front().expect("an answer is left");
     server.asked.notify_one();
-    let mut parts: VecDeque<std::io::Result<String>> =
-        events.into_iter().map(|e| Ok(ids(e))).collect();
+    let parts: VecDeque<std::io::Result<String>> = events.into_iter().map(|e| Ok(ids(e))).collect();
     match end {
         End::Silent => std::future::pending::<()>().await,
         End::Close | End::Hold | End::Reset => {}

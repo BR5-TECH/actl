@@ -305,7 +305,7 @@ impl Engine {
         let cancelled = Some((Outcome::Cancelled, None));
         while let Some(step) = player.next_step() {
             match step {
-                Step::Say(text) => self.say(session, &text),
+                Step::Say(text) | Step::Reply(text) => self.say(session, &text),
                 Step::Think(text) => {
                     let id = self.id("thought");
                     for delta in deltas(&text) {

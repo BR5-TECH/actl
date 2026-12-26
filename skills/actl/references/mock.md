@@ -31,6 +31,8 @@ do = [{ say = "This answers the first other prompt." }]
 - The steps are `say`, `think`, `tool`, `ask`, `artifact`, `state`, `fail`, `wait_for_cancel = true`, `drop = true`, and `raw`, which sends an exact message.
 - A tool with `error` in place of `output` fails. In AG-UI, a tool with neither is a tool of the client: the run ends, and `{answer}` is the result that the client sends.
 - An `ask` ends the turn in A2A and AG-UI, and the next prompt is the answer. In ACP, an `ask` with options waits in the turn as a permission request.
+- An `artifact` has a `name` and one of `text`, `data`, `url` and `base64`, with an optional `media_type`.
+- `reply = "text"` as the first step answers with a message and no task. Only A2A has this.
 - A step that a protocol does not have is left out. A2A has no thoughts, tool calls or state. ACP has no state.
 
 ## Faults

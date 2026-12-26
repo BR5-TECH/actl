@@ -246,7 +246,9 @@ impl Writer {
     async fn play(&self, thread: &mut Thread) -> End {
         while let Some(step) = thread.player.next_step() {
             match step {
-                Step::Say(text) => self.say("TEXT_MESSAGE", "assistant", &text),
+                Step::Say(text) | Step::Reply(text) => {
+                    self.say("TEXT_MESSAGE", "assistant", &text);
+                }
                 Step::Think(text) => self.think(&text),
                 Step::Tool(tool) => {
                     let id = self.tool(&tool);

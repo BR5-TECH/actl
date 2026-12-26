@@ -80,7 +80,8 @@ pub fn tool(version: u64, id: &str, step: &ToolStep) -> [Value; 2] {
 }
 
 pub fn artifact(id: &str, step: &ArtifactStep) -> Value {
-    let text = step.text.clone().or_else(|| step.data.as_ref().map(Value::to_string));
+    let data = step.data.as_ref().map(Value::to_string);
+    let text = step.text.clone().or(data).or_else(|| step.url.clone());
     json!({
         "sessionUpdate": "agent_message_chunk",
         "messageId": id,

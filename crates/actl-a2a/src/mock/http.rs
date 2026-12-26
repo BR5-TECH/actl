@@ -6,7 +6,7 @@ use actl_core::jsonrpc::{self, INVALID_REQUEST, METHOD_NOT_FOUND, Message, PARSE
 use axum::Router;
 use axum::body::{Body, Bytes};
 use axum::extract::{Request, State};
-use axum::http::header::CONTENT_TYPE;
+use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE, ETAG};
 use axum::http::{HeaderMap, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -29,10 +29,16 @@ pub fn app(agent: Arc<Agent>) -> Router {
     let bearer = agent.options.bearer.clone().filter(|_| !agent.has_fault("no-auth"));
     let calls = Router::new()
         .route("/rpc", post(rpc))
+        // Some clients add a slash to each address.
+        .route("/rpc/", post(rpc))
         .route("/rest/{*path}", axum::routing::any(rest))
         .with_state(agent.clone());
     // The card is public, so a client can learn how to sign in.
-    let card = get(async |State(agent): State<Arc<Agent>>| axum::Json(agent.card.clone()));
+    let card = get(async |State(agent): State<Arc<Agent>>| {
+        // The card changes only with the program.
+        let tag = format!("\"{}\"", agent.card["version"].as_str().unwrap_or_default());
+        ([(CACHE_CONTROL, "max-age=60".to_owned()), (ETAG, tag)], axum::Json(agent.card.clone()))
+    });
     actl_core::server::guard(calls, bearer)
         .merge(Router::new().route(WELL_KNOWN, card).with_state(agent))
 }
@@ -66,14 +72,19 @@ async fn run(agent: &Arc<Agent>, op: Op, params: &Value) -> Result<Reply, Refusa
     let id = params["id"].as_str().unwrap_or_default();
     match op {
         Op::SendMessage => {
-            let (id, _) = agent.send(&params["message"])?;
+            let (id, mut events) = agent.send(&params["message"])?;
+            if id.is_empty() {
+                let reply = events.recv().await.flatten().unwrap_or_default();
+                return Ok(Reply::One(reply));
+            }
             if !agent.has_fault("returns-early") {
                 agent.settled(&id).await;
             }
-            Ok(Reply::One(json!({ "task": agent.get(&id)? })))
+            let length = &params["configuration"]["historyLength"];
+            Ok(Reply::One(json!({ "task": agent.get(&id, length)? })))
         }
         Op::SendStreamingMessage => Ok(Reply::Many(agent.send(&params["message"])?.1)),
-        Op::GetTask => agent.get(id).map(Reply::One),
+        Op::GetTask => agent.get(id, &params["historyLength"]).map(Reply::One),
         Op::ListTasks => Ok(Reply::One(agent.list(params))),
         Op::CancelTask => agent.cancel(id).map(Reply::One),
         Op::SubscribeToTask => agent.subscribe(id).map(Reply::Many),
@@ -99,17 +110,26 @@ async fn rpc(State(agent): State<Arc<Agent>>, headers: HeaderMap, body: Bytes) -
     let Ok(Message::Request { id, method, mut params }) = Message::read(&value) else {
         return answer(jsonrpc::error(&Value::Null, INVALID_REQUEST, "no valid request"));
     };
+    let refuse = |code: i64, message: &str| match details(code) {
+        Some(details) => answer(jsonrpc::error_with(&id, code, message, json!([details]))),
+        None => answer(jsonrpc::error(&id, code, message)),
+    };
     let codec = match version(&agent, &headers) {
         Ok(codec) => codec,
-        Err((code, message)) => return answer(jsonrpc::error(&id, code, &message)),
+        Err((code, message)) => return refuse(code, &message),
     };
     let Some(op) = Op::ALL.into_iter().find(|op| codec.method(*op) == Some(&method)) else {
         let is_new_name = Op::ALL.iter().any(|op| V1_0.method(*op) == Some(&method));
         if agent.has_fault("unknown-method") && !is_new_name {
             return answer(jsonrpc::response(&id, json!({})));
         }
+        // The mock knows the other push calls only to refuse them.
+        if method.to_ascii_lowercase().contains("pushnotificationconfig") {
+            return refuse(PUSH_NOT_SUPPORTED, "Push Notification is not supported");
+        }
         return answer(jsonrpc::error(&id, METHOD_NOT_FOUND, "Method not found"));
     };
+    params = in_camel_case(params);
     if let Some(message) = params.get("message") {
         params["message"] = codec.message_in(message, Binding::JsonRpc);
     }
@@ -127,8 +147,36 @@ async fn rpc(State(agent): State<Arc<Agent>>, headers: HeaderMap, body: Bytes) -
                 jsonrpc::response(&id, result)
             })
         }
-        Err((code, message)) => answer(jsonrpc::error(&id, code, &message)),
+        Err((code, message)) => refuse(code, &message),
     }
+}
+
+/// A reader of protobuf JSON takes `history_length` for `historyLength`. The
+/// official test kit depends on it.
+fn in_camel_case(params: Value) -> Value {
+    let Value::Object(fields) = params else { return params };
+    let rename = |name: String| {
+        let mut words = name.split('_');
+        let first = words.next().unwrap_or_default().to_owned();
+        words.fold(first, |name, word| {
+            let mut letters = word.chars();
+            name.chars()
+                .chain(letters.next().map(|c| c.to_ascii_uppercase()))
+                .chain(letters)
+                .collect()
+        })
+    };
+    fields.into_iter().map(|(name, value)| (rename(name), value)).collect::<Map<_, _>>().into()
+}
+
+/// The details that name an error of the protocol.
+fn details(code: i64) -> Option<Value> {
+    let known = ERRORS.iter().find(|k| k.code == code)?;
+    Some(json!({
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "reason": known.reason,
+        "domain": "a2a-protocol.org",
+    }))
 }
 
 async fn rest(State(agent): State<Arc<Agent>>, request: Request) -> Response {
@@ -141,6 +189,9 @@ async fn rest(State(agent): State<Arc<Agent>>, request: Request) -> Response {
     let version = codec.version();
     let route = path.strip_prefix(codec.rest_prefix()).and_then(|p| find(&parts.method, p));
     let Some((op, id)) = route.filter(|(op, _)| codec.method(*op).is_some()) else {
+        if path.contains("/pushNotificationConfigs") {
+            return refuse(PUSH_NOT_SUPPORTED, "Push Notification is not supported", version);
+        }
         return StatusCode::NOT_FOUND.into_response();
     };
     let mut params = Map::new();
@@ -230,29 +281,18 @@ fn unescape(text: &str) -> String {
 
 /// A REST error. Version 1.0 has the form of `google.rpc.Status`.
 fn refuse(code: i64, message: &str, version: &str) -> Response {
-    let known = ERRORS.iter().find(|(_, c, _)| *c == code);
-    let status = known.map_or(400, |(.., status)| *status);
+    let known = ERRORS.iter().find(|k| k.code == code);
+    let status = known.map_or(400, |k| k.status);
     let status = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_REQUEST);
     if version == "0.3" {
         let body = json!({ "code": code, "message": message });
         return (status, axum::Json(body)).into_response();
     }
-    let details: Vec<Value> = known
-        .iter()
-        .map(|(reason, ..)| {
-            json!({
-                "@type": "type.googleapis.com/google.rpc.ErrorInfo",
-                "reason": reason,
-                "domain": "a2a-protocol.org",
-            })
-        })
-        .collect();
-    let name = if status == StatusCode::NOT_FOUND { "NOT_FOUND" } else { "INVALID_ARGUMENT" };
     let body = json!({ "error": {
         "code": status.as_u16(),
-        "status": name,
+        "status": known.map_or("INVALID_ARGUMENT", |k| k.grpc),
         "message": message,
-        "details": details,
+        "details": details(code).into_iter().collect::<Vec<_>>(),
     } });
     (status, [(CONTENT_TYPE, REST_JSON)], body.to_string()).into_response()
 }

@@ -30,7 +30,10 @@ fn status(ctx: &ExecutorContext, state: TaskState, text: Option<String>) -> Stre
 }
 
 impl AgentExecutor for Echo {
-    fn execute(&self, ctx: ExecutorContext) -> BoxStream<'static, Result<StreamResponse, A2AError>> {
+    fn execute(
+        &self,
+        ctx: ExecutorContext,
+    ) -> BoxStream<'static, Result<StreamResponse, A2AError>> {
         let parts = ctx.message.iter().flat_map(|m| m.parts.iter());
         let text: String = parts
             .filter_map(|part| match &part.content {
