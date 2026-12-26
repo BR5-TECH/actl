@@ -98,6 +98,14 @@ fn read_connect_file(path: &Path) -> Result<Target> {
     Ok(target)
 }
 
+/// Says what is wrong in a TOML file. It leaves out the line itself, which the
+/// parser would show and which can hold a token.
+pub fn toml_error(text: &str, error: &toml::de::Error) -> String {
+    let start = error.span().and_then(|span| text.get(..span.start));
+    let line = start.map(|before| format!("line {}: ", before.matches('\n').count() + 1));
+    format!("{}{}", line.unwrap_or_default(), error.message())
+}
+
 /// Reads `500ms`, `30s` or `2m`.
 pub fn parse_duration(text: &str) -> Result<Duration> {
     let digits = text.trim_end_matches(|c: char| c.is_ascii_alphabetic());
@@ -153,6 +161,14 @@ mod tests {
     }
 
     #[test]
+    fn a_toml_error_names_the_line_and_does_not_show_it() {
+        let text = "url = 'http://x'\nbearer = 'abc'";
+        let error = toml_error(text, &toml::from_str::<TargetConfig>(text).unwrap_err());
+        assert!(error.starts_with("line 2: unknown field `bearer`"), "{error}");
+        assert!(!error.contains("abc"), "{error}");
+    }
+
+    #[test]
     fn a_connect_file_gives_the_url_and_the_token() {
         let folder = tempfile::tempdir().unwrap();
         let write = |text: &str| std::fs::write(folder.path().join("c.json"), text).unwrap();
@@ -161,6 +177,9 @@ mod tests {
         let target = config.resolve(folder.path()).unwrap();
         assert_eq!(target.as_url().unwrap(), "ws://127.0.0.1:1/acp");
         assert_eq!(target.bearer.unwrap().expose(), "abc");
+        // The token of the command line is stronger.
+        let flagged = TargetConfig { bearer: Some(Secret::new("mine")), ..config.clone() };
+        assert_eq!(flagged.resolve(folder.path()).unwrap().bearer.unwrap().expose(), "mine");
         write(r#"{"token":"abc""#);
         let error = config.resolve(folder.path()).unwrap_err();
         assert_eq!(error.code, "bad_connect_file");

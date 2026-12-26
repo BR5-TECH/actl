@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use actl_core::config::{TargetConfig, duration};
+use actl_core::config::{TargetConfig, duration, toml_error};
 use actl_core::scenario::SessionConfig;
 use actl_core::{
     AnswerPolicy, ClientOptions, Error, FrontendTool, PermissionMode, Protocol, Result, Target,
@@ -82,8 +82,9 @@ fn read_profile(path: &Path, name: &str) -> Result<Profile> {
         Error::usage("no_config", format!("cannot read the profiles in {shown}: {e}"))
             .hint("Give the file with --config, or name a protocol and use --url.")
     })?;
-    let mut config: Config = toml::from_str(&text)
-        .map_err(|e| Error::usage("bad_config", format!("{shown} is not valid: {e}")))?;
+    let mut config: Config = toml::from_str(&text).map_err(|e| {
+        Error::usage("bad_config", format!("{shown} is not valid: {}", toml_error(&text, &e)))
+    })?;
     let known: Vec<String> = config.profile.keys().cloned().collect();
     config.profile.remove(name).ok_or_else(|| {
         Error::usage("no_profile", format!("{shown} has no profile `{name}`"))
@@ -264,6 +265,10 @@ mod tests {
         // The variable is not set, so each use of it is an error.
         let code = from_words(&line, &agent, &[]).err().unwrap().code;
         assert_eq!(code, "no_variable");
+        agent.bearer = Some(actl_core::target::Secret::new("mine"));
+        let (setup, _) = from_words(&line, &agent, &[]).unwrap();
+        assert_eq!(setup.target.bearer.unwrap().expose(), "mine");
+        agent.bearer = None;
         agent.url = Some("http://elsewhere.example".into());
         let (setup, _) = from_words(&line, &agent, &[]).unwrap();
         assert!(setup.target.bearer.is_none());

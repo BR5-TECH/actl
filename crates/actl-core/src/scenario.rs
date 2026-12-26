@@ -187,7 +187,8 @@ impl Scenario {
             Error::usage("bad_scenario", why)
                 .hint("Use `actl skill print scenarios` to see each field.")
         };
-        let scenario: Self = toml::from_str(text).map_err(|e| bad(e.to_string()))?;
+        let scenario: Self =
+            toml::from_str(text).map_err(|e| bad(crate::config::toml_error(text, &e)))?;
         for (index, step) in scenario.steps.iter().enumerate() {
             let place = index + 1;
             if step.prompt.is_some() == step.call.is_some() {
