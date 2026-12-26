@@ -184,7 +184,8 @@ impl Scenario {
 
     pub fn parse(text: &str) -> Result<Self> {
         let bad = |why: String| {
-            Error::usage("bad_scenario", why).hint("Use `actl skill print scenarios` to see each field.")
+            Error::usage("bad_scenario", why)
+                .hint("Use `actl skill print scenarios` to see each field.")
         };
         let scenario: Self = toml::from_str(text).map_err(|e| bad(e.to_string()))?;
         for (index, step) in scenario.steps.iter().enumerate() {

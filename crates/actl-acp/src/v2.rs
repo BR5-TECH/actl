@@ -78,7 +78,9 @@ impl Dialect for V2 {
                 Some("idle") => {
                     let (outcome, reason) = dialect::stop_reason(update["stopReason"].as_str());
                     let detail = match outcome {
-                        Outcome::Failed => text(&update["error"], "message").or(reason),
+                        Outcome::Failed if update["error"].is_object() => {
+                            Some(crate::client::failure(&update["error"]))
+                        }
                         _ => reason,
                     };
                     vec![Event::ended(outcome, detail)]

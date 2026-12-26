@@ -112,6 +112,17 @@ async fn a_question_after_the_cancel_is_cancelled() {
     assert_eq!(answers.take_unused(), ["allow_once"]);
 }
 
+#[test]
+fn a_failure_shows_the_reason_in_its_data() {
+    for (data, text) in [
+        (Value::Null, "no"),
+        (json!("why"), "no: why"),
+        (json!({ "code": "x" }), "no: {\"code\":\"x\"}"),
+    ] {
+        assert_eq!(failure(&json!({ "message": "no", "data": data })), text);
+    }
+}
+
 #[tokio::test]
 async fn a_strange_message_is_a_warning_and_no_end() {
     let (link, end) = Duplex::pair();

@@ -149,6 +149,16 @@ impl AcpAgent {
     }
 }
 
+/// The text of an error, with its data. Many agents put the real reason there.
+pub fn failure(error: &Value) -> String {
+    let message = error["message"].as_str().unwrap_or("no message");
+    match error.get("data").filter(|data| !data.is_null()) {
+        Some(Value::String(data)) => format!("{message}: {data}"),
+        Some(data) => format!("{message}: {data}"),
+        None => message.to_owned(),
+    }
+}
+
 #[async_trait]
 impl Agent for AcpAgent {
     fn version(&self) -> &str {
@@ -236,7 +246,7 @@ impl Agent for AcpAgent {
                     } else {
                         Outcome::Failed
                     };
-                    let detail = Error::rpc("session/prompt", &error).message;
+                    let detail = failure(&error);
                     control.emit(Event::ended(outcome, Some(detail)));
                     return Ok(());
                 }
